@@ -5,12 +5,11 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
-import com.eza.hyperglow.AppLog
+import com.eza.hyperglow.logging.AppLog
 import java.util.concurrent.Executors
 
 class SpicyLyricBridgeService : Service() {
     private val documentExecutor = Executors.newSingleThreadExecutor()
-    private var documentArrivalRevision = 0L
     private var lastStateLogKey = ""
 
     private val binder = object : ISpicyLyricBridge.Stub() {
@@ -42,7 +41,7 @@ class SpicyLyricBridgeService : Service() {
                 AppLog.w(TAG, "Rejected malformed document metadata")
                 return
             }
-            val arrivalRevision = nextDocumentArrivalRevision()
+            val arrivalRevision = SpicyBridgeDocumentStore.nextArrivalRevision()
             try {
                 documentExecutor.execute {
                     try {
@@ -91,9 +90,6 @@ class SpicyLyricBridgeService : Service() {
         documentExecutor.shutdownNow()
         super.onDestroy()
     }
-
-    @Synchronized
-    private fun nextDocumentArrivalRevision(): Long = ++documentArrivalRevision
 
     @Synchronized
     private fun logTransition() {

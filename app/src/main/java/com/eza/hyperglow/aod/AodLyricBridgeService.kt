@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
@@ -13,9 +14,9 @@ import android.os.Build
 import android.os.IBinder
 import android.os.Bundle
 import androidx.core.app.NotificationCompat
-import com.eza.hyperglow.AppLog
 import com.eza.hyperglow.R
-import com.eza.hyperglow.ui.MainActivity
+import com.eza.hyperglow.bridge.SpotifyBridgeAccess
+import com.eza.hyperglow.logging.AppLog
 
 /** No uid resolved for the SystemUI package. Never matches a real caller. */
 internal const val UNRESOLVED_SYSTEM_UI_UID = -1
@@ -74,6 +75,8 @@ class AodLyricBridgeService : Service() {
     override fun onCreate() {
         super.onCreate()
         ensureNotificationChannel()
+        SpotifyBridgeAccess.registerPackageReceiver(this)
+        SpotifyBridgeAccess.grant(this, reason = "aod_service_create")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -120,10 +123,12 @@ class AodLyricBridgeService : Service() {
         // third-party app logcat, so the presentation decision was invisible on the owner device.
         // AppLog.i also appends to the diagnostic trace file, which the device gate can read.
         AppLog.i(TAG, "foreground_service_started presentation=$presentation")
+        SpotifyBridgeAccess.grant(this, reason = "aod_service_start")
         return START_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder {
+        SpotifyBridgeAccess.grant(this, reason = "aod_service_bind")
         // SystemUI binding is the moment this process matters, so it is the third promotion
         // attempt after application creation and activity creation. Whether an inbound bind grants
         // a foreground-start window is platform-dependent; failure is caught, logged, and left to
@@ -182,7 +187,9 @@ class AodLyricBridgeService : Service() {
         val pendingIntent = PendingIntent.getActivity(
             this,
             0,
-            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent()
+                .setComponent(ComponentName(this, MAIN_ACTIVITY_CLASS))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         return NotificationCompat.Builder(this, BRIDGE_NOTIFICATION_CHANNEL_ID)
@@ -198,6 +205,7 @@ class AodLyricBridgeService : Service() {
     }
 
     companion object {
+        internal const val MAIN_ACTIVITY_CLASS = "com.eza.hyperglow.ui.MainActivity"
         private const val TAG = "AodLyricBridgeService"
         private const val SYSTEM_UI_PACKAGE = "com.android.systemui"
         private const val BRIDGE_NOTIFICATION_CHANNEL_ID = "lyric_bridge"

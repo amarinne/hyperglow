@@ -1,6 +1,6 @@
 package com.eza.hyperglow.root.surface
 
-import com.eza.hyperglow.root.projection.LyricSurfaceKind
+internal enum class LyricSurfaceKind { LOCKSCREEN, AOD }
 
 internal data class SurfaceEnvironment(
     val surfaceKind: LyricSurfaceKind,

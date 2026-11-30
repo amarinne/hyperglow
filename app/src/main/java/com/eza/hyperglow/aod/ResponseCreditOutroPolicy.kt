@@ -27,9 +27,9 @@ internal class ResponseCreditOutroPolicy {
                 lastVocalEndMs = maxOf(lastVocalEndMs, minOf(row.fillEndMs, row.endMs))
             }
         }
-        if (positionMs < lastVocalEndMs + OUTRO_HOLD_MS) startedAtElapsedMs = -1L
+        if (positionMs < lastVocalEndMs) startedAtElapsedMs = -1L
         if (!eligible || !AodProjectionEngine.isTimedDocumentType(document.type) ||
-            lastVocalEndMs <= 0L || positionMs < lastVocalEndMs + OUTRO_HOLD_MS ||
+            lastVocalEndMs <= 0L || positionMs < lastVocalEndMs ||
             document.responseCredit.isBlank() ||
             document.responseCredit.length > AodStateWireLimits.MAX_LYRIC_CHARS
         ) return false
@@ -39,7 +39,6 @@ internal class ResponseCreditOutroPolicy {
     }
 
     companion object {
-        const val OUTRO_HOLD_MS = 700L
         const val OUTRO_VISIBLE_MS = 10_000L
     }
 }

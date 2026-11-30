@@ -1,16 +1,20 @@
 package com.eza.hyperglow.root.symbols
 
 import android.content.Context
-import com.eza.hyperglow.root.HookLogger
+import android.content.pm.ApplicationInfo
+import com.eza.hyperglow.BuildConfig
+import com.eza.hyperglow.root.platform.HookLogger
 import io.github.libxposed.api.XposedModule
-import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.query.FindClass
 import org.luckypray.dexkit.query.FindField
 import org.luckypray.dexkit.query.FindMethod
 import org.luckypray.dexkit.query.matchers.ClassMatcher
 import org.luckypray.dexkit.query.matchers.FieldMatcher
 import org.luckypray.dexkit.query.matchers.MethodMatcher
+import java.io.File
+import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Where a resolved symbol came from.
@@ -50,7 +54,7 @@ data class SymbolRequest(
 data class ResolvedSymbol(
     val source: SymbolSource,
     val method: Method? = null,
-    val field: java.lang.reflect.Field? = null,
+    val field: Field? = null,
     val resolveNanos: Long = 0
 )
 
@@ -60,7 +64,7 @@ data class ResolvedSymbol(
  */
 private fun Method.accessible(): Method = apply { isAccessible = true }
 
-private fun java.lang.reflect.Field.accessible() = apply { isAccessible = true }
+private fun Field.accessible() = apply { isAccessible = true }
 
 data class SymbolStats(
     val policy: SymbolPolicy,
@@ -112,11 +116,14 @@ object SymbolSourceLog {
             append(" dexkit=").append(dex)
             append(" miss=").append(misses)
             append(" bridgeMs=").append(bridgeNanosTotal / 1_000_000L)
-            misses.takeIf { it > 0 }?.let { append(" misses="); append(
-                entries.filter { !it.hit }.joinToString(",") {
-                    "${it.featureId}:${it.descriptor}"
-                }
-            ) }
+            misses.takeIf { it > 0 }?.let {
+                append(" misses=")
+                append(
+                    entries.filter { !it.hit }.joinToString(",") {
+                        "${it.featureId}:${it.descriptor}"
+                    }
+                )
+            }
         }
     }
 }
@@ -141,6 +148,8 @@ object SymbolResolver {
     private var hostContext: Context? = null
     @Volatile
     private var policy: SymbolPolicy = SymbolPolicy.DEXKIT_FALLBACK
+    @Volatile
+    private var diskCache: SymbolDiskCache = SymbolDiskCache()
 
     private val dexKitQueries = AtomicCounter()
     private val dexKitNanos = AtomicCounter()
@@ -149,8 +158,38 @@ object SymbolResolver {
     private val bundledNanos = AtomicCounter()
 
     private val methodCache = SymbolCache<Method>()
-    private val fieldCache = SymbolCache<java.lang.reflect.Field>()
+    private val fieldCache = SymbolCache<Field>()
     private val classCache = SymbolCache<Class<*>>()
+    private val interfaceMethodCache = SymbolCache<Method>()
+    private val fallbackFiltersLock = Any()
+    private val fallbackFilters = LinkedHashMap<String, SymbolFallbackFilter>()
+    // Serializes generation retirement with memory/disk cache mutations so a paused pre-reload
+    // callback can never publish stale state after clearCaches().
+    private val cacheMutationLock = Any()
+    private val generation = AtomicInteger(0)
+
+    private inline fun commitForGeneration(gen: Int, block: () -> Unit) {
+        synchronized(cacheMutationLock) {
+            if (generation.get() == gen) {
+                block()
+            }
+        }
+    }
+
+    /** Registers an OEM fallback filter; idempotent by [SymbolFallbackFilter.filterId]. */
+    internal fun registerFallbackFilter(filter: SymbolFallbackFilter) {
+        val contextSnapshot = synchronized(fallbackFiltersLock) {
+            fallbackFilters[filter.filterId] = filter
+            hostContext
+        }
+        if (contextSnapshot != null) {
+            filter.observeContext(contextSnapshot)
+        }
+    }
+
+    private fun registeredFilters(): List<SymbolFallbackFilter> = synchronized(fallbackFiltersLock) {
+        fallbackFilters.values.toList()
+    }
 
     fun install(module: XposedModule): SymbolPolicy {
         this.module = module
@@ -165,61 +204,314 @@ object SymbolResolver {
         return policy
     }
 
+    internal fun currentPolicy(): SymbolPolicy = policy
+
     /**
-     * Arrives once the host application actually exists. Without it the extraction fallback has
-     * nowhere writable to put `libdexkit.so`, so this keeps the runtime retryable.
+     * Scopes native DexKit bridge reuse and disk-cache batching to one install/probe pass.
+     * All bridges opened inside [block] close before this call returns.
+     */
+    fun <T> withBridgeScope(block: () -> T): T {
+        diskCache.beginBatch()
+        return try {
+            DexKitRuntime.withBridgeScope(block)
+        } finally {
+            diskCache.endBatch()
+        }
+    }
+
+    /** Explicitly closes idle native DexKit bridges without clearing resolved symbol caches. */
+    fun releaseBridges() {
+        DexKitRuntime.releaseBridges()
+    }
+
+    /**
+     * Attaches the persistent symbol disk cache before `Application.onCreate()` using the host's
+     * device-protected (or credential-protected) data directory from `PackageLoadedParam`, so warm
+     * restarts serve the initial `onPackageLoaded()` pass straight from disk.
+     */
+    fun observeApplicationInfo(appInfo: ApplicationInfo?) {
+        if (appInfo == null) return
+        val dataRoot = listOfNotNull(
+            appInfo.deviceProtectedDataDir?.takeIf { it.isNotEmpty() },
+            appInfo.dataDir?.takeIf { it.isNotEmpty() }
+        ).firstOrNull { File(it).isDirectory } ?: return
+        diskCache.attachDirectory(File(dataRoot, "code_cache"))
+    }
+
+    /**
+     * Arrives once the host application actually exists. Supplies a writable directory for
+     * `libdexkit.so` extraction and the persistent symbol disk cache, and records known AOD APK
+     * paths from PackageManager.
      */
     fun observeContext(context: Context) {
         hostContext = context
+        registeredFilters().forEach { it.observeContext(context) }
+        val cacheDir = runCatching { context.codeCacheDir ?: context.cacheDir }.getOrNull()
+        if (cacheDir != null) {
+            diskCache.attachDirectory(cacheDir)
+        }
     }
 
-    /** Hot-reload boundary: retirement re-derives every loader's entries. */
+    /** Hot-reload boundary: retirement re-derives every loader's entries and retires bridges. */
     fun clearCaches() {
-        methodCache.clear()
-        fieldCache.clear()
-        classCache.clear()
+        synchronized(cacheMutationLock) {
+            generation.incrementAndGet()
+            methodCache.clear()
+            fieldCache.clear()
+            classCache.clear()
+            interfaceMethodCache.clear()
+            diskCache.clearMemory()
+        }
         DexKitRuntime.clearBridges()
     }
 
-    fun resolveClass(loader: ClassLoader, featureId: String, owner: String): Class<*>? {
-        val request = SymbolRequest(owner, "<class>")
-        classCache.read(loader, request)?.let { return it.value }
-        val resolution: Pair<Class<*>?, SymbolSource?> = when {
-            frameworkOwned(owner) || policy == SymbolPolicy.BUNDLED ->
-                bundledClass(loader, request) to SymbolSource.BUNDLED
-            policy == SymbolPolicy.DEXKIT_ONLY -> dexKitClass(loader, request) to SymbolSource.DEXKIT
-            else -> {
-                val bundled = bundledClass(loader, request)
-                if (bundled != null) bundled to SymbolSource.BUNDLED
-                else dexKitClass(loader, request) to SymbolSource.DEXKIT
+    /**
+     * Resolves a unique structural interface-method implementation via DexKit, with per-loader
+     * memory caching and version/APK-stamp disk caching so warm restarts require zero DexKit scans.
+     */
+    internal fun resolveInterfaceMethod(
+        loader: ClassLoader,
+        featureId: String,
+        descriptor: InterfaceMethodDescriptor,
+        loaderGate: (ClassLoader, LoaderClasspath) -> Boolean,
+        rehydrator: (ClassLoader, String, String) -> Method?,
+        cacheMemberKey: String = "<interface:${descriptor.interfaceName}>"
+    ): Method? {
+        val gen = generation.get()
+        val cacheRequest = descriptor.toCacheRequest(cacheMemberKey)
+        val wireDescriptor = descriptor.wireDescriptor
+        interfaceMethodCache.read(loader, cacheRequest)?.let { return it.value }
+        if (policy == SymbolPolicy.BUNDLED) {
+            SymbolSourceLog.record(
+                featureId,
+                "method:$wireDescriptor",
+                hit = false,
+                source = null
+            )
+            commitForGeneration(gen) {
+                interfaceMethodCache.write(loader, cacheRequest, null)
+            }
+            return null
+        }
+
+        val classpath = DexKitRuntime.classpathInfo(loader)
+        if (!loaderGate(loader, classpath)) {
+            commitForGeneration(gen) {
+                interfaceMethodCache.write(loader, cacheRequest, null)
+            }
+            return null
+        }
+
+        val classpathStamp = if (policy == SymbolPolicy.DEXKIT_FALLBACK) {
+            classpathStampOf(DexKitRuntime.apkStamps(classpath.eligiblePaths))
+        } else {
+            ""
+        }
+        if (classpathStamp.isNotEmpty()) {
+            when (val cached = diskCache.read(classpathStamp, DiskSymbolKind.INTERFACE_METHOD, wireDescriptor)) {
+                is DiskCacheEntry.Hit -> {
+                    val split = cached.payload.indexOf('#')
+                    val rehydrated = if (split > 0 && split < cached.payload.lastIndex) {
+                        rehydrator(
+                            loader,
+                            cached.payload.substring(0, split),
+                            cached.payload.substring(split + 1)
+                        )
+                    } else {
+                        null
+                    }
+                    if (rehydrated != null) {
+                        commitForGeneration(gen) {
+                            interfaceMethodCache.write(loader, cacheRequest, rehydrated)
+                        }
+                        SymbolSourceLog.record(
+                            featureId,
+                            "method:$wireDescriptor",
+                            hit = true,
+                            source = SymbolSource.DEXKIT
+                        )
+                        return rehydrated
+                    }
+                    commitForGeneration(gen) {
+                        diskCache.remove(classpathStamp, DiskSymbolKind.INTERFACE_METHOD, wireDescriptor)
+                    }
+                }
+                DiskCacheEntry.Miss -> {
+                    commitForGeneration(gen) {
+                        interfaceMethodCache.write(loader, cacheRequest, null)
+                    }
+                    SymbolSourceLog.record(
+                        featureId,
+                        "method:$wireDescriptor",
+                        hit = false,
+                        source = SymbolSource.DEXKIT
+                    )
+                    return null
+                }
+                null -> Unit
             }
         }
-        // A null result is only cached when the arm actually ran with its bridge ready; a miss
-        // from a not-yet-created bridge stays retryable for the next observation.
-        if (resolution.first != null || resolution.second != SymbolSource.DEXKIT ||
-            DexKitRuntime.hasPermanentResult(loader)
-        ) {
-            classCache.write(loader, request, resolution.first)
+
+        val started = System.nanoTime()
+        dexKitQueries.increment()
+        var scanCompleteCoverage = false
+        var scanPermanentWhenEmpty = false
+        val resolution = DexKitRuntime.withBridges(moduleApkPathProvider(), loader, hostContext) { acquired ->
+            scanCompleteCoverage = acquired.completeCoverage
+            scanPermanentWhenEmpty = acquired.permanentWhenEmpty
+            if (acquired.bridges.isEmpty()) {
+                null
+            } else {
+                InterfaceMethodDexKit.resolve(acquired.bridges, loader, descriptor)
+            }
         }
-        SymbolSourceLog.record(featureId, "class:$owner", resolution.first != null, resolution.second)
-        return resolution.first
+        dexKitNanos.add(System.nanoTime() - started)
+
+        if (resolution == null) {
+            SymbolSourceLog.record(
+                featureId,
+                "method:$wireDescriptor",
+                hit = false,
+                source = SymbolSource.DEXKIT
+            )
+            if (scanPermanentWhenEmpty) {
+                commitForGeneration(gen) {
+                    interfaceMethodCache.write(loader, cacheRequest, null)
+                    if (scanCompleteCoverage && classpathStamp.isNotEmpty()) {
+                        diskCache.write(
+                            classpathStamp,
+                            DiskSymbolKind.INTERFACE_METHOD,
+                            wireDescriptor,
+                            DiskCacheEntry.Miss
+                        )
+                    }
+                }
+            }
+            return null
+        }
+
+        val method = resolution.method?.apply { isAccessible = true }
+        val canPersist = method != null ||
+            (resolution.status != InterfaceMethodResolutionStatus.QUERY_ERROR && scanCompleteCoverage)
+        if (canPersist) {
+            commitForGeneration(gen) {
+                interfaceMethodCache.write(loader, cacheRequest, method)
+                if (classpathStamp.isNotEmpty()) {
+                    val diskEntry = if (method != null) {
+                        DiskCacheEntry.Hit("${method.declaringClass.name}#${method.name}")
+                    } else {
+                        DiskCacheEntry.Miss
+                    }
+                    diskCache.write(
+                        classpathStamp,
+                        DiskSymbolKind.INTERFACE_METHOD,
+                        wireDescriptor,
+                        diskEntry
+                    )
+                }
+            }
+        }
+        if (resolution.status == InterfaceMethodResolutionStatus.AMBIGUOUS) {
+            logWarn("Interface method ambiguous feature=$featureId candidates=${resolution.candidates.size}")
+        } else if (resolution.status == InterfaceMethodResolutionStatus.QUERY_ERROR) {
+            logWarn("Interface method query failed feature=$featureId", resolution.error)
+        }
+        SymbolSourceLog.record(
+            featureId,
+            "method:$wireDescriptor",
+            hit = method != null,
+            source = SymbolSource.DEXKIT
+        )
+        return method
+    }
+
+    fun resolveClass(loader: ClassLoader, featureId: String, owner: String): Class<*>? {
+        val gen = generation.get()
+        val request = SymbolRequest(owner, "<class>")
+        classCache.read(loader, request)?.let { return it.value }
+        val resolution: ClassOutcome = when {
+            frameworkOwned(owner) || policy == SymbolPolicy.BUNDLED ->
+                ClassOutcome(bundledClass(loader, request), SymbolSource.BUNDLED, cacheable = true)
+            policy == SymbolPolicy.DEXKIT_ONLY -> dexKitClass(loader, request, useDiskCache = false, gen = gen)
+            else -> {
+                val bundled = bundledClass(loader, request)
+                if (bundled != null) {
+                    ClassOutcome(bundled, SymbolSource.BUNDLED, cacheable = true)
+                } else if (!allowDexKitFallback(loader, request, memberAbsentOnLoadedOwner = false)) {
+                    ClassOutcome(null, SymbolSource.BUNDLED, cacheable = true)
+                } else {
+                    dexKitClass(loader, request, useDiskCache = true, gen = gen)
+                }
+            }
+        }
+        if (resolution.cacheable) {
+            commitForGeneration(gen) {
+                classCache.write(loader, request, resolution.clazz)
+            }
+        }
+        SymbolSourceLog.record(featureId, "class:$owner", resolution.clazz != null, resolution.source)
+        return resolution.clazz
     }
 
     /**
-     * Ordered candidates for a seam whose shape moved between ROM generations. The first request
-     * that resolves wins, and each miss is recorded by [resolveMethod] under the same feature, so a
-     * field log names every shape that was tried rather than only the one that failed.
+     * Ordered candidates for a seam whose shape moved between ROM generations.
      *
-     * Exact-name resolution stays the rule: a candidate is a member verified against a known ROM
-     * build, never a guessed neighbour.
+     * Under [SymbolPolicy.DEXKIT_FALLBACK], bundled reflection runs across every ordered candidate
+     * before any candidate falls back to DexKit, so a later ROM shape resolving via reflection
+     * triggers zero DexKit queries.
      */
     fun resolveMethodInOrder(
         loader: ClassLoader,
         featureId: String,
         requests: List<SymbolRequest>
     ): Method? {
+        if (requests.isEmpty()) return null
+        if (policy != SymbolPolicy.DEXKIT_FALLBACK) {
+            for (request in requests) {
+                resolveMethod(loader, featureId, request)?.let { return it }
+            }
+            return null
+        }
+
+        val gen = generation.get()
+        val fallbackCandidates = ArrayList<Pair<SymbolRequest, Boolean>>()
         for (request in requests) {
-            resolveMethod(loader, featureId, request)?.let { return it }
+            val cached = methodCache.read(loader, request)
+            if (cached != null) {
+                if (cached.value != null) return cached.value
+                continue
+            }
+            val bundled = bundledMethod(loader, request)
+            if (bundled.symbol != null) {
+                commitForGeneration(gen) {
+                    methodCache.write(loader, request, bundled.symbol.method)
+                }
+                recordMethodLog(featureId, request, bundled.symbol)
+                return bundled.symbol.method
+            }
+            if (frameworkOwned(request.ownerClassName)) {
+                commitForGeneration(gen) {
+                    methodCache.write(loader, request, null)
+                }
+                recordMethodLog(featureId, request, null)
+            } else {
+                fallbackCandidates.add(request to bundled.memberAbsentOnLoadedOwner)
+            }
+        }
+
+        for ((request, memberAbsentOnLoadedOwner) in fallbackCandidates) {
+            val outcome = if (!allowDexKitFallback(loader, request, memberAbsentOnLoadedOwner)) {
+                LookupOutcome.MissPermanent
+            } else {
+                dexKitMethod(loader, request, useDiskCache = true, gen = gen)
+            }
+            if (outcome.cacheable) {
+                commitForGeneration(gen) {
+                    methodCache.write(loader, request, outcome.symbol?.method)
+                }
+            }
+            recordMethodLog(featureId, request, outcome.symbol)
+            outcome.symbol?.method?.let { return it }
         }
         return null
     }
@@ -229,24 +521,29 @@ object SymbolResolver {
         featureId: String,
         request: SymbolRequest
     ): Method? {
+        val gen = generation.get()
         methodCache.read(loader, request)?.let { return it.value }
         val outcome: LookupOutcome = when {
             frameworkOwned(request.ownerClassName) || policy == SymbolPolicy.BUNDLED ->
-                bundledMethod(loader, request)
-            policy == SymbolPolicy.DEXKIT_ONLY -> dexKitMethod(loader, request)
-            else -> bundledMethod(loader, request).takeIf { it.symbol != null }
-                ?: dexKitMethod(loader, request)
+                bundledMethod(loader, request).toLookupOutcome()
+            policy == SymbolPolicy.DEXKIT_ONLY -> dexKitMethod(loader, request, useDiskCache = false, gen = gen)
+            else -> {
+                val bundled = bundledMethod(loader, request)
+                if (bundled.symbol != null) {
+                    LookupOutcome.Resolved(bundled.symbol)
+                } else if (!allowDexKitFallback(loader, request, bundled.memberAbsentOnLoadedOwner)) {
+                    LookupOutcome.MissPermanent
+                } else {
+                    dexKitMethod(loader, request, useDiskCache = true, gen = gen)
+                }
+            }
         }
         if (outcome.cacheable) {
-            methodCache.write(loader, request, outcome.symbol?.method)
+            commitForGeneration(gen) {
+                methodCache.write(loader, request, outcome.symbol?.method)
+            }
         }
-        SymbolSourceLog.record(
-            featureId,
-            "method:${request.ownerClassName ?: "*"}#${request.memberName}" +
-                "(${request.parameterTypeNames.joinToString(",")})",
-            outcome.symbol != null,
-            outcome.symbol?.source
-        )
+        recordMethodLog(featureId, request, outcome.symbol)
         return outcome.symbol?.method
     }
 
@@ -254,17 +551,28 @@ object SymbolResolver {
         loader: ClassLoader,
         featureId: String,
         request: SymbolRequest
-    ): java.lang.reflect.Field? {
+    ): Field? {
+        val gen = generation.get()
         fieldCache.read(loader, request)?.let { return it.value }
         val outcome: LookupOutcome = when {
             frameworkOwned(request.ownerClassName) || policy == SymbolPolicy.BUNDLED ->
-                bundledField(loader, request)
-            policy == SymbolPolicy.DEXKIT_ONLY -> dexKitField(loader, request)
-            else -> bundledField(loader, request).takeIf { it.symbol != null }
-                ?: dexKitField(loader, request)
+                bundledField(loader, request).toLookupOutcome()
+            policy == SymbolPolicy.DEXKIT_ONLY -> dexKitField(loader, request, useDiskCache = false, gen = gen)
+            else -> {
+                val bundled = bundledField(loader, request)
+                if (bundled.symbol != null) {
+                    LookupOutcome.Resolved(bundled.symbol)
+                } else if (!allowDexKitFallback(loader, request, bundled.memberAbsentOnLoadedOwner)) {
+                    LookupOutcome.MissPermanent
+                } else {
+                    dexKitField(loader, request, useDiskCache = true, gen = gen)
+                }
+            }
         }
         if (outcome.cacheable) {
-            fieldCache.write(loader, request, outcome.symbol?.field)
+            commitForGeneration(gen) {
+                fieldCache.write(loader, request, outcome.symbol?.field)
+            }
         }
         SymbolSourceLog.record(
             featureId,
@@ -274,6 +582,24 @@ object SymbolResolver {
         )
         return outcome.symbol?.field
     }
+
+    private data class BundledResult(
+        val symbol: ResolvedSymbol?,
+        /**
+         * True when the declaring class and all requested parameter/field types loaded cleanly via
+         * reflection and the exact member was absent from that class.
+         */
+        val memberAbsentOnLoadedOwner: Boolean = false
+    ) {
+        fun toLookupOutcome(): LookupOutcome =
+            if (symbol != null) LookupOutcome.Resolved(symbol) else LookupOutcome.MissPermanent
+    }
+
+    private data class ClassOutcome(
+        val clazz: Class<*>?,
+        val source: SymbolSource?,
+        val cacheable: Boolean
+    )
 
     /**
      * Bundled lookups are permanent for the exact name/type pair. DexKit misses split: a miss
@@ -300,6 +626,55 @@ object SymbolResolver {
         "policy=${it.policy.name} dexQ=${it.dexKitQueries} dexMs=${it.dexKitMillis} " +
             "bHit=${it.bundledHits} bMiss=${it.bundledMisses} bMs=${it.bundledMillis} " +
             "bridgeMs=${it.dexKitBridgeMillis}"
+    }
+
+    private fun recordMethodLog(featureId: String, request: SymbolRequest, symbol: ResolvedSymbol?) {
+        SymbolSourceLog.record(
+            featureId,
+            "method:${methodKey(request)}",
+            symbol != null,
+            symbol?.source
+        )
+    }
+
+    private fun methodKey(request: SymbolRequest): String =
+        "${request.ownerClassName ?: "*"}#${request.memberName}" +
+            "(${request.parameterTypeNames.joinToString(",")})"
+
+    private fun fieldKey(request: SymbolRequest): String =
+        "${request.ownerClassName ?: "*"}#${request.memberName}:${request.expectedFieldType.orEmpty()}"
+
+    /**
+     * Decides whether a missed bundled reflection lookup should open DexKit under
+     * [SymbolPolicy.DEXKIT_FALLBACK].
+     */
+    private fun allowDexKitFallback(
+        loader: ClassLoader,
+        request: SymbolRequest,
+        memberAbsentOnLoadedOwner: Boolean
+    ): Boolean {
+        val classpath = DexKitRuntime.classpathInfo(loader)
+        if (classpath.isFrameworkOnlyLoader) return false
+        if (classpath.eligiblePaths.isEmpty()) {
+            // Non-BaseDexClassLoader (e.g. JVM unit tests): preserve existing fallback semantics.
+            return true
+        }
+        // When the owner class and all parameter/field types already loaded from a real APK
+        // loader, an exact-name reflection miss cannot be recovered by exact-name DexKit.
+        if (memberAbsentOnLoadedOwner) return false
+
+        if (request.ownerClassName == null) return true
+        val filters = registeredFilters()
+        val ownerFilter = filters.firstOrNull { it.ownsSymbol(request) } ?: return true
+        if (filters.any { other -> other !== ownerFilter && other.matchesSystemUiHost(loader) }) {
+            return false
+        }
+        return ownerFilter.allowDexKitFallback(loader, classpath, request)
+    }
+
+    private fun moduleApkPathProvider(): (() -> String?)? {
+        val activeModule = module ?: return null
+        return { activeModule.getModuleApplicationInfo().sourceDir }
     }
 
     private fun readPolicy(): SymbolPolicy {
@@ -340,9 +715,10 @@ object SymbolResolver {
         }
     }
 
-    private fun bundledMethod(loader: ClassLoader, request: SymbolRequest): LookupOutcome {
-        val owner = request.ownerClassName ?: return LookupOutcome.MissPermanent
+    private fun bundledMethod(loader: ClassLoader, request: SymbolRequest): BundledResult {
+        val owner = request.ownerClassName ?: return BundledResult(null)
         val started = System.nanoTime()
+        var ownerAndParamsLoaded = false
         try {
             val ownerType = loader.loadClass(owner)
             // One wrong ROM type must cost one capability, not the whole bootstrap: a parameter
@@ -350,31 +726,38 @@ object SymbolResolver {
             val parameterTypes = request.parameterTypeNames.map { typeName ->
                 primitiveClass(typeName) ?: loader.loadClass(typeName)
             }.toTypedArray()
+            ownerAndParamsLoaded = true
             val method = ownerType.getDeclaredMethod(request.memberName, *parameterTypes)
             bundledHits.increment()
-            return LookupOutcome.Resolved(
+            return BundledResult(
                 ResolvedSymbol(
                     source = SymbolSource.BUNDLED,
                     method = method.accessible(),
                     resolveNanos = System.nanoTime() - started
                 )
             )
+        } catch (_: NoSuchMethodException) {
+            bundledMisses.increment()
+            return BundledResult(null, memberAbsentOnLoadedOwner = ownerAndParamsLoaded)
         } catch (_: ReflectiveOperationException) {
             bundledMisses.increment()
-            return LookupOutcome.MissPermanent
+            return BundledResult(null)
         } catch (error: Exception) {
             bundledMisses.increment()
             HookLogger.w(TAG, "bundled method lookup failed member=${request.memberName}", error)
-            return LookupOutcome.MissPermanent
+            return BundledResult(null)
         } finally {
             bundledNanos.add(System.nanoTime() - started)
         }
     }
 
-    private fun bundledField(loader: ClassLoader, request: SymbolRequest): LookupOutcome {
+    private fun bundledField(loader: ClassLoader, request: SymbolRequest): BundledResult {
         val started = System.nanoTime()
         try {
             var cursor: Class<*>? = loader.loadClass(request.ownerClassName.orEmpty())
+            val expected = request.expectedFieldType?.let {
+                primitiveClass(it) ?: loader.loadClass(it)
+            }
             while (cursor != null) {
                 val field = try {
                     cursor.getDeclaredField(request.memberName)
@@ -382,9 +765,6 @@ object SymbolResolver {
                     null
                 }
                 if (field != null) {
-                    val expected = request.expectedFieldType?.let {
-                        primitiveClass(it) ?: loader.loadClass(it)
-                    }
                     // A declared expected type that cannot load rejects the probe rather than
                     // relaxing the contract: the hook contract needs the type known.
                     val typeMatches = when {
@@ -394,7 +774,7 @@ object SymbolResolver {
                     }
                     if (typeMatches) {
                         bundledHits.increment()
-                        return LookupOutcome.Resolved(
+                        return BundledResult(
                             ResolvedSymbol(
                                 source = SymbolSource.BUNDLED,
                                 field = field.accessible(),
@@ -406,182 +786,410 @@ object SymbolResolver {
                 cursor = cursor.superclass
             }
             bundledMisses.increment()
-            return LookupOutcome.MissPermanent
+            return BundledResult(null, memberAbsentOnLoadedOwner = true)
         } catch (_: ReflectiveOperationException) {
             bundledMisses.increment()
-            return LookupOutcome.MissPermanent
+            return BundledResult(null)
         } catch (error: Exception) {
             bundledMisses.increment()
             HookLogger.w(TAG, "bundled field lookup failed member=${request.memberName}", error)
-            return LookupOutcome.MissPermanent
+            return BundledResult(null)
         } finally {
             bundledNanos.add(System.nanoTime() - started)
         }
     }
 
-    private fun dexBridges(loader: ClassLoader): List<DexKitBridge> {
-        val module = module ?: return emptyList()
-        return DexKitRuntime.ensureBridges(module, loader, hostContext)
-    }
+    private fun dexKitMethod(
+        loader: ClassLoader,
+        request: SymbolRequest,
+        useDiskCache: Boolean,
+        gen: Int
+    ): LookupOutcome {
+        val requestKey = methodKey(request)
+        val classpathStamp = if (useDiskCache) {
+            val classpath = DexKitRuntime.classpathInfo(loader)
+            classpathStampOf(DexKitRuntime.apkStamps(classpath.eligiblePaths))
+        } else {
+            ""
+        }
+        if (classpathStamp.isNotEmpty()) {
+            when (val cached = diskCache.read(classpathStamp, DiskSymbolKind.METHOD, requestKey)) {
+                is DiskCacheEntry.Hit -> {
+                    val rehydrated = rehydrateMethod(loader, cached.payload)
+                    if (rehydrated != null) {
+                        return LookupOutcome.Resolved(
+                            ResolvedSymbol(source = SymbolSource.DEXKIT, method = rehydrated)
+                        )
+                    }
+                    commitForGeneration(gen) {
+                        diskCache.remove(classpathStamp, DiskSymbolKind.METHOD, requestKey)
+                    }
+                }
+                DiskCacheEntry.Miss -> return LookupOutcome.MissPermanent
+                null -> Unit
+            }
+        }
 
-    private fun dexKitMethod(loader: ClassLoader, request: SymbolRequest): LookupOutcome {
         val started = System.nanoTime()
         dexKitQueries.increment()
         try {
-            val bridgeList = dexBridges(loader)
-            if (bridgeList.isEmpty()) {
-                return if (DexKitRuntime.hasPermanentResult(loader)) LookupOutcome.MissPermanent
-                else LookupOutcome.MissRetryable
-            }
-            val matcher = MethodMatcher.create().apply {
-                name(request.memberName)
-                request.ownerClassName?.let { declaredClass(it) }
-                if (request.parameterTypeNames.isEmpty()) {
-                    // Zero-argument requests must pin zero parameters explicitly; a name-only
-                    // match would hook whichever overload DexKit happens to find first.
-                    paramTypes()
-                } else {
-                    paramTypes(request.parameterTypeNames)
+            var scanCompleteCoverage = false
+            val outcome = DexKitRuntime.withBridges(moduleApkPathProvider(), loader, hostContext) { acquired ->
+                scanCompleteCoverage = acquired.completeCoverage
+                val bridgeList = acquired.bridges
+                if (bridgeList.isEmpty()) {
+                    return@withBridges if (acquired.permanentWhenEmpty) {
+                        LookupOutcome.MissPermanent
+                    } else {
+                        LookupOutcome.MissRetryable
+                    }
                 }
-            }
-            val query = FindMethod.create().matcher(matcher).apply {
-                if (request.dexKitSearchPackages.isNotEmpty()) {
-                    searchPackages(*request.dexKitSearchPackages.toTypedArray())
+                val matcher = MethodMatcher.create().apply {
+                    name(request.memberName)
+                    request.ownerClassName?.let { declaredClass(it) }
+                    if (request.parameterTypeNames.isEmpty()) {
+                        // Zero-argument requests must pin zero parameters explicitly; a name-only
+                        // match would hook whichever overload DexKit happens to find first.
+                        paramTypes()
+                    } else {
+                        paramTypes(request.parameterTypeNames)
+                    }
                 }
-            }
-            var resolved: Method? = null
-            for (bridge in bridgeList) {
-                val results = bridge.findMethod(query)
-                if (results.isEmpty()) continue
-                if (results.size != 1) {
-                    HookLogger.w(
-                        TAG,
-                        "dexkit method ambiguity member=${request.memberName} " +
-                            "owner=${request.ownerClassName} matches=${results.size} in one bridge"
+                val query = FindMethod.create().matcher(matcher).apply {
+                    if (request.dexKitSearchPackages.isNotEmpty()) {
+                        searchPackages(*request.dexKitSearchPackages.toTypedArray())
+                    }
+                }
+                var resolved: Method? = null
+                for (bridge in bridgeList) {
+                    val results = bridge.findMethods(query, loader)
+                    if (results.isEmpty()) continue
+                    if (results.size != 1) {
+                        logWarn(
+                            "dexkit method ambiguity member=${request.memberName} " +
+                                "owner=${request.ownerClassName} matches=${results.size} in one bridge"
+                        )
+                        return@withBridges if (acquired.completeCoverage) {
+                            LookupOutcome.MissPermanent
+                        } else {
+                            LookupOutcome.MissRetryable
+                        }
+                    }
+                    val candidate = results.first().invoke()
+                    if (resolved != null && resolved != candidate) {
+                        logWarn(
+                            "dexkit method ambiguity member=${request.memberName} " +
+                                "owner=${request.ownerClassName} across bridges"
+                        )
+                        return@withBridges if (acquired.completeCoverage) {
+                            LookupOutcome.MissPermanent
+                        } else {
+                            LookupOutcome.MissRetryable
+                        }
+                    }
+                    resolved = candidate
+                }
+                if (resolved == null) {
+                    logWarn(
+                        "dexkit method miss member=${request.memberName} " +
+                            "owner=${request.ownerClassName}"
                     )
-                    return LookupOutcome.MissPermanent
+                    return@withBridges if (acquired.completeCoverage) {
+                        LookupOutcome.MissPermanent
+                    } else {
+                        LookupOutcome.MissRetryable
+                    }
                 }
-                val candidate = results.first().getMethodInstance(loader)
-                if (resolved != null && resolved != candidate) {
-                    HookLogger.w(
-                        TAG,
-                        "dexkit method ambiguity member=${request.memberName} " +
-                            "owner=${request.ownerClassName} across bridges"
+                LookupOutcome.Resolved(
+                    ResolvedSymbol(
+                        source = SymbolSource.DEXKIT,
+                        method = resolved.accessible(),
+                        resolveNanos = System.nanoTime() - started
                     )
-                    return LookupOutcome.MissPermanent
+                )
+            }
+            if (classpathStamp.isNotEmpty() && outcome.cacheable) {
+                val hitMethod = outcome.symbol?.method
+                if (hitMethod != null) {
+                    commitForGeneration(gen) {
+                        diskCache.write(classpathStamp, DiskSymbolKind.METHOD, requestKey, DiskCacheEntry.Hit(encodeMethod(hitMethod)))
+                    }
+                } else if (scanCompleteCoverage) {
+                    commitForGeneration(gen) {
+                        diskCache.write(classpathStamp, DiskSymbolKind.METHOD, requestKey, DiskCacheEntry.Miss)
+                    }
                 }
-                resolved = candidate
             }
-            if (resolved == null) {
-                HookLogger.w(
-                    TAG,
-                    "dexkit method miss member=${request.memberName} " +
-                        "owner=${request.ownerClassName}"
-                )
-                return LookupOutcome.MissPermanent
-            }
-            return LookupOutcome.Resolved(
-                ResolvedSymbol(
-                    source = SymbolSource.DEXKIT,
-                    method = resolved.accessible(),
-                    resolveNanos = System.nanoTime() - started
-                )
-            )
+            return outcome
         } catch (error: Exception) {
-            HookLogger.w(TAG, "dexkit method lookup failed member=${request.memberName}", error)
-            return LookupOutcome.MissPermanent
+            logWarn("dexkit method lookup failed member=${request.memberName}", error)
+            return LookupOutcome.MissRetryable
         } finally {
             dexKitNanos.add(System.nanoTime() - started)
         }
     }
 
-    private fun dexKitField(loader: ClassLoader, request: SymbolRequest): LookupOutcome {
+    private fun dexKitField(
+        loader: ClassLoader,
+        request: SymbolRequest,
+        useDiskCache: Boolean,
+        gen: Int
+    ): LookupOutcome {
+        val requestKey = fieldKey(request)
+        val classpathStamp = if (useDiskCache) {
+            val classpath = DexKitRuntime.classpathInfo(loader)
+            classpathStampOf(DexKitRuntime.apkStamps(classpath.eligiblePaths))
+        } else {
+            ""
+        }
+        if (classpathStamp.isNotEmpty()) {
+            when (val cached = diskCache.read(classpathStamp, DiskSymbolKind.FIELD, requestKey)) {
+                is DiskCacheEntry.Hit -> {
+                    val rehydrated = rehydrateField(loader, cached.payload, request.expectedFieldType)
+                    if (rehydrated != null) {
+                        return LookupOutcome.Resolved(
+                            ResolvedSymbol(source = SymbolSource.DEXKIT, field = rehydrated)
+                        )
+                    }
+                    commitForGeneration(gen) {
+                        diskCache.remove(classpathStamp, DiskSymbolKind.FIELD, requestKey)
+                    }
+                }
+                DiskCacheEntry.Miss -> return LookupOutcome.MissPermanent
+                null -> Unit
+            }
+        }
+
         val started = System.nanoTime()
         dexKitQueries.increment()
         try {
-            val bridgeList = dexBridges(loader)
-            if (bridgeList.isEmpty()) {
-                return if (DexKitRuntime.hasPermanentResult(loader)) LookupOutcome.MissPermanent
-                else LookupOutcome.MissRetryable
-            }
-            val matcher = FieldMatcher.create().apply {
-                name(request.memberName)
-                request.ownerClassName?.let { declaredClass(it) }
-                request.expectedFieldType?.let { type(it) }
-            }
-            val query = FindField.create().matcher(matcher).apply {
-                if (request.dexKitSearchPackages.isNotEmpty()) {
-                    searchPackages(*request.dexKitSearchPackages.toTypedArray())
+            var scanCompleteCoverage = false
+            val outcome = DexKitRuntime.withBridges(moduleApkPathProvider(), loader, hostContext) { acquired ->
+                scanCompleteCoverage = acquired.completeCoverage
+                val bridgeList = acquired.bridges
+                if (bridgeList.isEmpty()) {
+                    return@withBridges if (acquired.permanentWhenEmpty) {
+                        LookupOutcome.MissPermanent
+                    } else {
+                        LookupOutcome.MissRetryable
+                    }
                 }
-            }
-            var resolved: java.lang.reflect.Field? = null
-            for (bridge in bridgeList) {
-                val results = bridge.findField(query)
-                if (results.isEmpty()) continue
-                if (results.size != 1) {
-                    HookLogger.w(
-                        TAG,
-                        "dexkit field ambiguity member=${request.memberName} " +
-                            "owner=${request.ownerClassName} matches=${results.size} in one bridge"
+                val matcher = FieldMatcher.create().apply {
+                    name(request.memberName)
+                    request.ownerClassName?.let { declaredClass(it) }
+                    request.expectedFieldType?.let { type(it) }
+                }
+                val query = FindField.create().matcher(matcher).apply {
+                    if (request.dexKitSearchPackages.isNotEmpty()) {
+                        searchPackages(*request.dexKitSearchPackages.toTypedArray())
+                    }
+                }
+                var resolved: Field? = null
+                for (bridge in bridgeList) {
+                    val results = bridge.findFields(query, loader)
+                    if (results.isEmpty()) continue
+                    if (results.size != 1) {
+                        logWarn(
+                            "dexkit field ambiguity member=${request.memberName} " +
+                                "owner=${request.ownerClassName} matches=${results.size} in one bridge"
+                        )
+                        return@withBridges if (acquired.completeCoverage) {
+                            LookupOutcome.MissPermanent
+                        } else {
+                            LookupOutcome.MissRetryable
+                        }
+                    }
+                    val candidate = results.first().invoke()
+                    if (resolved != null && resolved != candidate) {
+                        logWarn(
+                            "dexkit field ambiguity member=${request.memberName} " +
+                                "owner=${request.ownerClassName} across bridges"
+                        )
+                        return@withBridges if (acquired.completeCoverage) {
+                            LookupOutcome.MissPermanent
+                        } else {
+                            LookupOutcome.MissRetryable
+                        }
+                    }
+                    resolved = candidate
+                }
+                if (resolved == null) {
+                    logWarn(
+                        "dexkit field miss member=${request.memberName} " +
+                            "owner=${request.ownerClassName}"
                     )
-                    return LookupOutcome.MissPermanent
+                    return@withBridges if (acquired.completeCoverage) {
+                        LookupOutcome.MissPermanent
+                    } else {
+                        LookupOutcome.MissRetryable
+                    }
                 }
-                val candidate = results.first().getFieldInstance(loader)
-                if (resolved != null && resolved != candidate) {
-                    HookLogger.w(
-                        TAG,
-                        "dexkit field ambiguity member=${request.memberName} " +
-                            "owner=${request.ownerClassName} across bridges"
+                LookupOutcome.Resolved(
+                    ResolvedSymbol(
+                        source = SymbolSource.DEXKIT,
+                        field = resolved.accessible(),
+                        resolveNanos = System.nanoTime() - started
                     )
-                    return LookupOutcome.MissPermanent
+                )
+            }
+            if (classpathStamp.isNotEmpty() && outcome.cacheable) {
+                val hitField = outcome.symbol?.field
+                if (hitField != null) {
+                    commitForGeneration(gen) {
+                        diskCache.write(classpathStamp, DiskSymbolKind.FIELD, requestKey, DiskCacheEntry.Hit("${hitField.declaringClass.name}#${hitField.name}"))
+                    }
+                } else if (scanCompleteCoverage) {
+                    commitForGeneration(gen) {
+                        diskCache.write(classpathStamp, DiskSymbolKind.FIELD, requestKey, DiskCacheEntry.Miss)
+                    }
                 }
-                resolved = candidate
             }
-            if (resolved == null) {
-                HookLogger.w(
-                    TAG,
-                    "dexkit field miss member=${request.memberName} " +
-                        "owner=${request.ownerClassName}"
-                )
-                return LookupOutcome.MissPermanent
-            }
-            return LookupOutcome.Resolved(
-                ResolvedSymbol(
-                    source = SymbolSource.DEXKIT,
-                    field = resolved.accessible(),
-                    resolveNanos = System.nanoTime() - started
-                )
-            )
+            return outcome
         } catch (error: Exception) {
-            HookLogger.w(TAG, "dexkit field lookup failed member=${request.memberName}", error)
-            return LookupOutcome.MissPermanent
+            logWarn("dexkit field lookup failed member=${request.memberName}", error)
+            return LookupOutcome.MissRetryable
         } finally {
             dexKitNanos.add(System.nanoTime() - started)
         }
     }
 
-    private fun dexKitClass(loader: ClassLoader, request: SymbolRequest): Class<*>? {
-        val className = request.ownerClassName ?: return null
+    private fun dexKitClass(
+        loader: ClassLoader,
+        request: SymbolRequest,
+        useDiskCache: Boolean,
+        gen: Int
+    ): ClassOutcome {
+        val className = request.ownerClassName ?: return ClassOutcome(null, SymbolSource.DEXKIT, true)
+        val classpathStamp = if (useDiskCache) {
+            val classpath = DexKitRuntime.classpathInfo(loader)
+            classpathStampOf(DexKitRuntime.apkStamps(classpath.eligiblePaths))
+        } else {
+            ""
+        }
+        if (classpathStamp.isNotEmpty()) {
+            when (val cached = diskCache.read(classpathStamp, DiskSymbolKind.CLASS, className)) {
+                is DiskCacheEntry.Hit -> {
+                    val rehydrated = runCatching { loader.loadClass(cached.payload) }.getOrNull()
+                    if (rehydrated != null) {
+                        return ClassOutcome(rehydrated, SymbolSource.DEXKIT, cacheable = true)
+                    }
+                    commitForGeneration(gen) {
+                        diskCache.remove(classpathStamp, DiskSymbolKind.CLASS, className)
+                    }
+                }
+                DiskCacheEntry.Miss -> return ClassOutcome(null, SymbolSource.DEXKIT, cacheable = true)
+                null -> Unit
+            }
+        }
+
         val started = System.nanoTime()
         dexKitQueries.increment()
         try {
-            for (bridge in dexBridges(loader)) {
-                val found = bridge.findClass(
-                    FindClass.create().matcher(ClassMatcher.create().className(className))
-                )
-                if (found.isEmpty()) continue
-                if (found.size != 1) {
-                    HookLogger.w(TAG, "dexkit class ambiguity owner=$className matches=${found.size}")
-                    return null
+            var scanCompleteCoverage = false
+            val outcome = DexKitRuntime.withBridges(moduleApkPathProvider(), loader, hostContext) { acquired ->
+                scanCompleteCoverage = acquired.completeCoverage
+                val bridgeList = acquired.bridges
+                if (bridgeList.isEmpty()) {
+                    return@withBridges ClassOutcome(
+                        clazz = null,
+                        source = SymbolSource.DEXKIT,
+                        cacheable = acquired.permanentWhenEmpty
+                    )
                 }
-                return found.first().getInstance(loader)
+                for (bridge in bridgeList) {
+                    val found = bridge.findClasses(
+                        FindClass.create().matcher(ClassMatcher.create().className(className)),
+                        loader
+                    )
+                    if (found.isEmpty()) continue
+                    if (found.size != 1) {
+                        logWarn("dexkit class ambiguity owner=$className matches=${found.size}")
+                        return@withBridges ClassOutcome(
+                            null,
+                            SymbolSource.DEXKIT,
+                            cacheable = acquired.completeCoverage
+                        )
+                    }
+                    return@withBridges ClassOutcome(
+                        clazz = found.first().invoke(),
+                        source = SymbolSource.DEXKIT,
+                        cacheable = true
+                    )
+                }
+                ClassOutcome(null, SymbolSource.DEXKIT, cacheable = acquired.completeCoverage)
             }
-            return null
+            if (classpathStamp.isNotEmpty() && outcome.cacheable) {
+                val hitClass = outcome.clazz
+                if (hitClass != null) {
+                    commitForGeneration(gen) {
+                        diskCache.write(classpathStamp, DiskSymbolKind.CLASS, className, DiskCacheEntry.Hit(hitClass.name))
+                    }
+                } else if (scanCompleteCoverage) {
+                    commitForGeneration(gen) {
+                        diskCache.write(classpathStamp, DiskSymbolKind.CLASS, className, DiskCacheEntry.Miss)
+                    }
+                }
+            }
+            return outcome
         } catch (error: Exception) {
-            HookLogger.w(TAG, "dexkit class lookup failed owner=$className", error)
-            return null
+            logWarn("dexkit class lookup failed owner=$className", error)
+            return ClassOutcome(null, SymbolSource.DEXKIT, cacheable = false)
         } finally {
             dexKitNanos.add(System.nanoTime() - started)
+        }
+    }
+
+    private fun logWarn(message: String, error: Throwable? = null) {
+        runCatching { HookLogger.w(TAG, message, error) }
+    }
+
+    private fun encodeMethod(method: Method): String {
+        val params = method.parameterTypes.joinToString(",") { it.name }
+        return "${method.declaringClass.name}#${method.name}($params)"
+    }
+
+    private fun rehydrateMethod(loader: ClassLoader, payload: String): Method? {
+        val hash = payload.indexOf('#')
+        val open = payload.indexOf('(', startIndex = (hash + 1).coerceAtLeast(0))
+        if (hash <= 0 || open <= hash + 1 || !payload.endsWith(")")) return null
+        val owner = payload.substring(0, hash)
+        val name = payload.substring(hash + 1, open)
+        val paramsRaw = payload.substring(open + 1, payload.length - 1)
+        val paramNames = if (paramsRaw.isEmpty()) emptyList() else paramsRaw.split(',')
+        return try {
+            val ownerClass = Class.forName(owner, false, loader)
+            val paramClasses = paramNames.map { typeName ->
+                primitiveClass(typeName) ?: Class.forName(typeName, false, loader)
+            }.toTypedArray()
+            ownerClass.getDeclaredMethod(name, *paramClasses).accessible()
+        } catch (_: ReflectiveOperationException) {
+            null
+        } catch (_: LinkageError) {
+            null
+        }
+    }
+
+    private fun rehydrateField(
+        loader: ClassLoader,
+        payload: String,
+        expectedFieldType: String?
+    ): Field? {
+        val hash = payload.indexOf('#')
+        if (hash <= 0 || hash >= payload.lastIndex) return null
+        val owner = payload.substring(0, hash)
+        val name = payload.substring(hash + 1)
+        return try {
+            val ownerClass = Class.forName(owner, false, loader)
+            val field = ownerClass.getDeclaredField(name)
+            if (expectedFieldType != null) {
+                val expected = primitiveClass(expectedFieldType) ?: Class.forName(expectedFieldType, false, loader)
+                if (!expected.isAssignableFrom(field.type)) return null
+            }
+            field.accessible()
+        } catch (_: ReflectiveOperationException) {
+            null
+        } catch (_: LinkageError) {
+            null
         }
     }
 
@@ -608,6 +1216,53 @@ object SymbolResolver {
             owner.startsWith("java.") ||
             owner.startsWith("javax.") ||
             owner.startsWith("dalvik.")
+    }
+
+    internal fun setPolicyForUnitTest(value: SymbolPolicy) {
+        policy = value
+    }
+
+    internal fun configureDiskCacheForUnitTest(
+        directory: File?,
+        moduleVersionCode: Int = BuildConfig.VERSION_CODE
+    ) {
+        val cache = SymbolDiskCache(moduleVersionCode = moduleVersionCode)
+        if (directory != null) {
+            cache.attachDirectory(directory)
+        }
+        diskCache = cache
+    }
+
+    internal fun attachDiskCacheDirectoryForUnitTest(directory: File) {
+        diskCache.attachDirectory(directory)
+    }
+
+    internal fun clearFallbackFiltersForUnitTest() {
+        synchronized(fallbackFiltersLock) {
+            fallbackFilters.clear()
+        }
+    }
+
+    internal fun resetForUnitTest() {
+        synchronized(cacheMutationLock) {
+            generation.incrementAndGet()
+            policy = SymbolPolicy.DEXKIT_FALLBACK
+            module = null
+            hostContext = null
+            dexKitQueries.reset()
+            dexKitNanos.reset()
+            bundledHits.reset()
+            bundledMisses.reset()
+            bundledNanos.reset()
+            SymbolSourceLog.reset()
+            methodCache.clear()
+            fieldCache.clear()
+            classCache.clear()
+            interfaceMethodCache.clear()
+            diskCache = SymbolDiskCache()
+        }
+        registeredFilters().forEach { it.reset() }
+        DexKitRuntime.resetTestOverridesForUnitTest()
     }
 
     /** Epoch-agnostic long accumulator; reads in whatever scale the caller stored. */

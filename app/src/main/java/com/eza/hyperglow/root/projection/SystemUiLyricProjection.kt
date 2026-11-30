@@ -3,21 +3,16 @@ package com.eza.hyperglow.root.projection
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import android.os.Process
 import android.os.SystemClock
-import android.os.UserHandle
-import com.eza.hyperglow.DiagnosticLoggingRuntime
 import com.eza.hyperglow.aod.AodStateWireMessage
 import com.eza.hyperglow.customization.CompiledCustomization
-import com.eza.hyperglow.root.aod.AodLyricClient
-import com.eza.hyperglow.root.HookLogger
-import com.eza.hyperglow.root.lockscreen.RaiseToAodController
-import com.eza.hyperglow.root.lockscreen.LockscreenEditorGestureController
+import com.eza.hyperglow.logging.DiagnosticLoggingRuntime
+import com.eza.hyperglow.logging.currentProcessUserId
 import com.eza.hyperglow.root.customization.CompiledCustomizationBundleCodec
 import com.eza.hyperglow.root.customization.CompiledCustomizationBundleCodec.WirePayload
+import com.eza.hyperglow.root.platform.HookLogger
+import com.eza.hyperglow.root.surface.LyricSurfaceKind
 import java.util.IdentityHashMap
-
-internal enum class LyricSurfaceKind { LOCKSCREEN, AOD }
 
 internal const val LYRIC_SNAPSHOT_FRESH_MS = 5_000L
 private const val MAX_WIRE_FUTURE_SKEW_MS = 1_000L
@@ -26,9 +21,6 @@ private const val TAG = "SystemUiProjection"
 internal fun isPlausibleWireTimestamp(updatedAtElapsedMs: Long, nowElapsedMs: Long): Boolean =
     updatedAtElapsedMs >= 0L && nowElapsedMs >= 0L &&
         updatedAtElapsedMs - nowElapsedMs <= MAX_WIRE_FUTURE_SKEW_MS
-
-internal fun currentProcessUserId(): Int =
-    UserHandle.getUserHandleForUid(Process.myUid()).hashCode()
 
 internal fun shouldRenewAodDraw(
     surfaceKind: LyricSurfaceKind,
@@ -102,15 +94,15 @@ internal class SystemUiLyricProjection(
     private val elapsedRealtime: () -> Long = SystemClock::elapsedRealtime,
     private val processUserId: () -> Int = ::currentProcessUserId,
     private val setDiagnosticLogging: (Boolean) -> Unit = DiagnosticLoggingRuntime::setEnabled,
-    private val setRaiseToAod: (Boolean) -> Unit = RaiseToAodController::setEnabled,
-    private val setSuppressLockscreenEditorLongPress: (Boolean) -> Unit =
-        LockscreenEditorGestureController::setEnabled,
+    private val setRaiseToAod: (Boolean) -> Unit = {},
+    private val setSuppressLockscreenEditorLongPress: (Boolean) -> Unit = {},
     clientFactory: ((WirePayload) -> Unit, (AodStateWireMessage) -> Unit, () -> Unit) ->
         LyricProjectionClient = { onConfiguration, onState, onDisconnected ->
             AodLyricClient(onConfiguration, onState, onDisconnected)
         }
 ) {
     private val subscribers = IdentityHashMap<SystemUiLyricSubscriber, Unit>()
+    private val configurationObservers = LinkedHashMap<String, (CompiledCustomization?) -> Unit>()
     private val client = clientFactory(::handleConfiguration, ::handleState, ::handleDisconnected)
     private var latestSnapshot: LyricSnapshot? = null
     private var latestVisibleSnapshot: LyricSnapshot? = null
@@ -249,10 +241,20 @@ internal class SystemUiLyricProjection(
     }
 
     @Synchronized
+    fun registerConfigurationObserver(
+        key: String,
+        observer: (CompiledCustomization?) -> Unit
+    ) {
+        configurationObservers[key] = observer
+        observer(latestConfiguration)
+    }
+
+    @Synchronized
     internal fun acceptConfiguration(configuration: CompiledCustomization): Boolean {
         setDiagnosticLogging(configuration.diagnosticLogging)
         setRaiseToAod(configuration.raiseToAod)
         setSuppressLockscreenEditorLongPress(configuration.suppressLockscreenEditorLongPress)
+        configurationObservers.values.toList().forEach { it(configuration) }
         val current = latestConfiguration
         if (current != null && current.revision == configuration.revision &&
             current.hash == configuration.hash
@@ -285,6 +287,7 @@ internal class SystemUiLyricProjection(
         setDiagnosticLogging(false)
         setRaiseToAod(false)
         setSuppressLockscreenEditorLongPress(false)
+        configurationObservers.values.toList().forEach { it(null) }
         expiryScheduler.cancel()
         latestSnapshot = null
         latestVisibleSnapshot = null

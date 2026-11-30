@@ -1,7 +1,5 @@
 package com.eza.hyperglow.root.surface
 
-import com.eza.hyperglow.root.projection.LyricSurfaceKind
-
 internal data class SurfaceRenderPolicy(
     val maxWidgets: Int,
     val artworkAllowed: Boolean,

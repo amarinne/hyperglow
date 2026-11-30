@@ -6,8 +6,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
-import com.eza.hyperglow.DiagnosticLoggingPreferences
-import com.eza.hyperglow.setDiagnosticLogging
+import com.eza.hyperglow.logging.DiagnosticLoggingPreferences
+import com.eza.hyperglow.aod.setDiagnosticLogging
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -84,7 +84,7 @@ internal object DiagnosticCaptureManager {
         category: HyperGlowReportCategory,
         description: String
     ): DiagnosticCaptureSession? {
-        require(description.isNotBlank() && description.utf8Size() <= DiagnosticLimits.DESCRIPTION_BYTES)
+        require(isValidDiagnosticDescription(description))
         if (!cancel(context)) return null
         val previousDiagnosticLogging = DiagnosticLoggingPreferences.read(context)
         val startAction = resolveDiagnosticCaptureLifecycleAction(
@@ -197,7 +197,7 @@ internal object DiagnosticCaptureManager {
         val reportId = prefs.getString(KEY_REPORT_ID, "").orEmpty()
         val description = prefs.getString(KEY_DESCRIPTION, "").orEmpty()
         if (!isValidDiagnosticReportId(reportId) ||
-            description.isBlank() || description.utf8Size() > DiagnosticLimits.DESCRIPTION_BYTES
+            !isValidDiagnosticDescription(description)
         ) return null
         return DiagnosticCaptureSession(
             reportId = reportId,

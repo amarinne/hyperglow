@@ -46,6 +46,7 @@ import com.eza.hyperglow.R
 import com.eza.hyperglow.update.UpdateAvailability
 import com.eza.hyperglow.update.UpdateChecker
 import com.eza.hyperglow.diagnostics.DiagnosticCaptureManager
+import com.eza.hyperglow.diagnostics.DiagnosticDescriptionIssue
 import com.eza.hyperglow.diagnostics.DiagnosticDraftStore
 import com.eza.hyperglow.diagnostics.DiagnosticGitHubIssue
 import com.eza.hyperglow.diagnostics.DiagnosticLimits
@@ -53,6 +54,8 @@ import com.eza.hyperglow.diagnostics.DiagnosticJsonPreviewFormatter
 import com.eza.hyperglow.diagnostics.DiagnosticReportCodec
 import com.eza.hyperglow.diagnostics.DiagnosticReportEnvelope
 import com.eza.hyperglow.diagnostics.DiagnosticReportFactory
+import com.eza.hyperglow.diagnostics.isValidDiagnosticDescription
+import com.eza.hyperglow.diagnostics.validateDiagnosticDescription
 import com.eza.hyperglow.diagnostics.DiagnosticReportReceipt
 import com.eza.hyperglow.diagnostics.DiagnosticUploadResult
 import com.eza.hyperglow.diagnostics.DiagnosticUploader
@@ -201,6 +204,23 @@ internal fun DiagnosticsScreen(onBack: () -> Unit) {
                         },
                         enabled = activeCapture == null && !busy
                     )
+                    if (activeCapture == null && description.isNotBlank()) {
+                        val hint = when (validateDiagnosticDescription(description)) {
+                            DiagnosticDescriptionIssue.CONTAINS_SECRET ->
+                                "Remove API keys or tokens from the description."
+                            DiagnosticDescriptionIssue.TOO_SHORT ->
+                                "Describe the issue in at least 10 characters."
+                            else -> null
+                        }
+                        if (hint != null) {
+                            Text(
+                                text = hint,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -310,7 +330,7 @@ internal fun DiagnosticsScreen(onBack: () -> Unit) {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
-                            enabled = description.isNotBlank() && !busy,
+                            enabled = isValidDiagnosticDescription(description) && !busy,
                             colors = ButtonDefaults.textButtonColorsPrimary(),
                             onClick = {
                                 statusMessage = ""

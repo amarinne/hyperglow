@@ -3,7 +3,7 @@ package com.eza.hyperglow.aod
 import android.os.Bundle
 import android.os.RemoteCallbackList
 import android.os.SystemClock
-import com.eza.hyperglow.AppLog
+import com.eza.hyperglow.logging.AppLog
 import com.eza.hyperglow.customization.CompiledCustomization
 import com.eza.hyperglow.root.customization.CompiledCustomizationBundleCodec
 import kotlin.math.abs

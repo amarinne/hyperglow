@@ -511,6 +511,13 @@ This guarantee is enforced by both compilation and SystemUI validation.
    persistent metadata row; the artist size is a per-surface percentage of the title line, 40 to
    100, defaulting to 80. Single-line mode joins every piece into one title-sized line, so the
    setting has no effect there.
+- Song-info wrapping is independent of lyric Clip mode, adaptive sectioning, and the lyric line
+  limit. Song-change intros may use the configured maximum lockscreen height instead of the
+  lyric line-count estimate. Credits may use the full collision-safe lockscreen height.
+  Song-change intros keep the configured lyric size with a
+  fixed base, including in Clip mode. Static blocks bypass width fitting, cached section scales,
+  and landscape unwrapping. They shrink only when the full-size wrapped stack exceeds the actual
+  safe height. Safe-area and collision limits remain authoritative.
 - A stacked song-info stack with two sizes is laid out the way a document lays out mixed text:
    each line advances by its own descent plus the next line's own ascent. Stepping every line by
    one box sized to the largest line leaves the smaller line sitting a full title leading below
@@ -614,14 +621,19 @@ Spicy EX document v2 may include `responseCredit`. The decoder bounds this optio
 characters. Older documents keep their existing behavior. HyperGlow projects supplied songwriter,
 provider, uploader, and maker credit as static main text on both enabled lyric surfaces.
 
-The credit starts 700 ms after the last lead vocal fill end. One app-owned elapsed clock keeps it
-visible in the projected snapshot for 10 seconds. Heartbeats, document corrections, and transport
-gaps do not renew that episode. Seeking before the outro allows another episode. A new track uses
+The credit starts at the last lead vocal fill end, before any outro interlude. The last vocal
+transitions directly into the credit without an intermediate instrumental presentation. One app-owned
+elapsed clock keeps the credit visible in the projected snapshot for up to 10 seconds. A track change
+ends it immediately. If the same song still plays after credit expiry, its outro interlude may appear.
+Heartbeats, document corrections, and transport gaps do not renew that episode. Seeking before the outro allows another episode. A new track uses
 a new clock. Untimed documents, missing credit, and disabled surfaces do not start the clock.
 
-The credit uses a fixed 16 sp font and the normal surface placement. Writers, provider, uploader,
-and maker occupy separate rows. Long names wrap within their row at word boundaries. Credit rows
-retain their line breaks and bypass the lyric line cap and font-size overrides. It has no timed words, readings,
+The credit uses the artist size from the surface's stacked song-change display, including the
+artist-size setting and landscape size adjustment.
+Writers, provider, uploader, and maker occupy separate rows. Long names wrap within their row at word
+boundaries. Credit rows retain their line breaks and bypass the lyric line cap and lockscreen lyric
+height cap. Credit placement measures the entire wrapped block. The wrapped block shrinks only
+when it exceeds the available safe height. It has no timed words, readings,
 translation, duet row, or additional track metadata. Text beyond the 500-character display limit
 cannot render as a partial credit. After expiry, the ordinary instrumental presentation returns.
 The outro does not change playback, wake policy, or AOD lifetime policy.

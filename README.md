@@ -4,7 +4,7 @@
 
 [![Telegram](https://img.shields.io/badge/Telegram-Join%20group-26A5E4?logo=telegram&logoColor=white)](https://t.me/spicyex)
 
-Animated lock screen and always-on display lyrics for HyperOS 3 and 4.
+Animated lock screen and always-on display lyrics for HyperOS 3/4 and Samsung One UI 7 (AOD).
 
 Requires root, LSPosed and [Spicy EX](https://github.com/amarinne/spicy-ex).
 
@@ -16,7 +16,7 @@ Requires root, LSPosed and [Spicy EX](https://github.com/amarinne/spicy-ex).
 
 ## Features
 
-- Spicy EX lyrics on the HyperOS lock screen and AOD.
+- Spicy EX lyrics on HyperOS lock screen and AOD, and Samsung One UI 7 AOD.
 - Line-, word- and syllable-synchronized karaoke.
 - Transliteration and translation with Spicy EX.
 
@@ -27,7 +27,7 @@ Requires root, LSPosed and [Spicy EX](https://github.com/amarinne/spicy-ex).
 
 ## Requirements
 
-- Rooted HyperOS 3 or 4.
+- Rooted HyperOS 3/4 or Samsung One UI 7.
 - [LSPosed](https://github.com/LSPosed/LSPosed).
 - Spotify.
 - Spicy EX with **Publish lyrics to HyperGlow** enabled.
@@ -42,7 +42,7 @@ APK from [Releases](https://github.com/amarinne/hyperglow/releases).
 4. Set HyperGlow battery usage to **No restrictions**.
 
 > [!NOTE]
-> Tested on Xiaomi 14 (`houji`).
+> Tested on Xiaomi 14 (`houji`) and Galaxy Z Fold3 (`q2q`, One UI 7).
 > Will eat battery.
 > `Raise to show AOD` requires the system **Raise to wake** option enabled.
 

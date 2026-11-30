@@ -4,17 +4,17 @@ import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
-import com.eza.hyperglow.DiagnosticLoggingRuntime
-import com.eza.hyperglow.DiagnosticLoggingPreferences
-import com.eza.hyperglow.DiagnosticTraceFile
-import com.eza.hyperglow.RuntimeCustomization
+import com.eza.hyperglow.logging.DiagnosticLoggingRuntime
+import com.eza.hyperglow.logging.DiagnosticLoggingPreferences
+import com.eza.hyperglow.logging.DiagnosticTraceFile
+import com.eza.hyperglow.aod.RuntimeCustomization
 import com.eza.hyperglow.aod.AodRenderConfig
 import com.eza.hyperglow.aod.AodRenderPreferences
 import com.eza.hyperglow.aod.AodStateBridge
 import com.eza.hyperglow.customization.CustomizationDocument
-import com.eza.hyperglow.customization.CustomizationRepository
+import com.eza.hyperglow.aod.CustomizationRepository
 import com.eza.hyperglow.customization.SceneCompiler
-import com.eza.hyperglow.root.projection.currentProcessUserId
+import com.eza.hyperglow.logging.currentProcessUserId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 

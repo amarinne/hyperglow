@@ -4,7 +4,7 @@ import java.nio.ByteBuffer
 import com.eza.hyperglow.root.projection.LyricProjectionMessage
 import com.eza.hyperglow.root.projection.toLyricProjectionMessage
 import com.eza.hyperglow.root.projection.normalizeLyricSnapshot
-import com.eza.hyperglow.root.aod.toAodCanvasContent
+import com.eza.hyperglow.root.render.toAodCanvasContent
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

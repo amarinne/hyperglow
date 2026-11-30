@@ -1,6 +1,8 @@
 package com.eza.hyperglow
 
+import com.eza.hyperglow.aod.RuntimeCustomization
 import com.eza.hyperglow.customization.SceneCompiler
+import com.eza.hyperglow.logging.diagnosticLoggingEnabled
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals

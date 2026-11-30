@@ -1,6 +1,6 @@
 package com.eza.hyperglow.root.customization
 
-import com.eza.hyperglow.RuntimeCustomization
+import com.eza.hyperglow.aod.RuntimeCustomization
 import com.eza.hyperglow.customization.SceneCompiler
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

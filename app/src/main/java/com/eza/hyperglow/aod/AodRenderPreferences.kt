@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import com.eza.hyperglow.aod.AodRenderConfig.Companion.DEFAULTS
 import com.eza.hyperglow.customization.MAX_AOD_BRIGHTNESS
 import com.eza.hyperglow.customization.MIN_AOD_BRIGHTNESS
+import com.eza.hyperglow.customization.normalizePauseLingerMs
 
 internal const val DEFAULT_AOD_BRIGHTNESS = MAX_AOD_BRIGHTNESS
 
@@ -194,11 +195,6 @@ internal fun normalizeAodBurnInInterval(value: Long): Long = when {
 internal fun normalizeKeepAwakeDurationMs(value: Long): Long = when (value) {
     300_000L, 600_000L, 1_800_000L, 3_600_000L, 7_200_000L -> value
     else -> -1L
-}
-
-internal fun normalizePauseLingerMs(value: Long): Long = when (value) {
-    -1L, 0L, 5_000L, 10_000L, 30_000L -> value
-    else -> 5_000L
 }
 
 object AodRenderPreferences {

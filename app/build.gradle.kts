@@ -42,10 +42,12 @@ android {
 
     defaultConfig {
         applicationId = "com.eza.hyperglow"
-        minSdk = 33
+        // One UI 4.1.1 (Android 12) is still a supported Samsung target: it ships AOD 7.x, whose
+        // plugin seam this module hooks. Nothing in the module needs API 33.
+        minSdk = 31
         targetSdk = 37
-        versionCode = 237
-        versionName = "0.3.212"
+        versionCode = 279
+        versionName = "0.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField(
             "String",

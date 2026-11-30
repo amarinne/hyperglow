@@ -4,7 +4,8 @@ Status: optional lockscreen + AOD package contract
 
 ## Ownership
 
-`HyperGlow` owns Xiaomi lockscreen/AOD lyric delivery and module-owned rendering surfaces:
+`HyperGlow` owns lockscreen/AOD lyric delivery and module-owned rendering surfaces across supported
+OEM SystemUI hosts (Xiaomi HyperOS/MIUI AOD + lockscreen, and Samsung One UI AOD):
 
 ```text
 Spotify / Spicy EX
@@ -12,10 +13,53 @@ Spotify / Spicy EX
   -> HyperGlow app process
   -> local playback projection and row selection
   -> UID-validated callback
-  -> one validated SystemUI projection
-      -> non-interactive lockscreen renderer under keyguard_translation_info
-      -> non-measuring ViewGroupOverlay on the full-screen SystemUI AODView root
+  -> one validated SystemUI projection (root.projection)
+      -> host-neutral lyric renderer (root.render)
+      -> host-neutral AOD controller (root.aod + AodHostAdapter)
+          -> Xiaomi host (root.xiaomi.*): AODView / mTableModeContainer + lockscreen + linkage
+          -> Samsung host (root.samsung): DozeService / PluginAOD / NotificationPanelView
 ```
+
+## Package Boundaries And OEM Host Separation
+
+All production packages form an acyclic directed graph (`0` package cycles, enforced in
+`:app:testDebugUnitTest` by `ArchitectureInvariantsTest` and verified via the matching standalone
+CLI checker `scripts/check_repo_invariants.py`):
+
+- **Zero-dependency floors:** `logging`, `customization`, `root.utils`, and `root.capability`
+  (wire-compatible capability models and bundle codec).
+- **Host-neutral SystemUI core:**
+  - `root.platform`: hook logger/registry, hierarchy reflection helpers, `HostCapabilityRegistry`
+    (`HostCapabilityProbeProvider`), and the top-level `SystemUiOemHost` lifecycle contract.
+  - `root.symbols`: OEM-neutral reflection + DexKit resolver (`SymbolResolver`, `DexKitRuntime`,
+    `SymbolFallbackFilter`, generic `InterfaceMethodQuery`, `SymbolProbeHelpers`).
+  - `root.surface` & `root.customization`: placement geometry and compiled customization wire codec.
+  - `root.projection`: Binder client (`AodLyricClient`), projection runtime, retention and power
+    session policy, and configuration observers.
+  - `root.render`: `AodLyricCanvasView`, immutable canvas models (`LyricCanvasModels`), pure line
+    layout engine (`LyricLineLayoutEngine`), `LyricCanvasMapper`, `AodOrientationMonitor`, and the
+    pluggable `CanvasCadenceDriver` contract.
+  - `root.aod`: `AodSurfaceController`, `AodHostAdapter`, `AodSurfaceGeometry`, and
+    `AodRetentionPolicy`. Contains no Xiaomi or Samsung imports.
+- **Xiaomi host (`root.xiaomi`, `root.xiaomi.{model,power,transition,aod,lockscreen}`):**
+  `XiaomiHostModule` registers `XiaomiCapabilityProbes` and `XiaomiSymbolFilter`, installs
+  HyperOS/MIUI AOD, brightness, lifetime, wake-broker, linkage-transition, clock-morph, and
+  lockscreen hooks, and attaches `XiaomiAodHostAdapter` (`AODView`, `mTableModeContainer`,
+  managed burn-in placement, `View.setVisibility` plus `OnPreDrawListener` stock suppression,
+  `AODView.mWakeLock` with bounded `SystemDrawWakeLease` fallback on partial builds, and
+  `XiaomiHandlerDozeCadence` 16 ms Handler pacing with paced-VSync fallback when neither
+  `mWakeLock` nor `AOD_LIFETIME_GUARD` is available).
+- **Samsung host (`root.samsung`):**
+  `SamsungHostModule` registers `SamsungCapabilityProbes` and `SamsungSymbolFilter`, installs
+  `SamsungAodSurfaceHook` (`DozeService` + `PluginAOD` entry), and attaches `SamsungAodHostAdapter`
+  (`aod_overlay_container`, `SamsungPluginStockGeometry` leaf scanning & inter-row gap selection,
+  `SamsungPluginStockSuppressor` `OnPreDrawListener` hold, `SamsungDrawWakeLease` bounded
+  `PowerManager.DRAW_WAKE_LOCK`, and `SamsungAlpmVsyncCadence` 30 Hz ALPM `Choreographer` pacing
+  with `VsyncBackpressureTracker`).
+- **Composition root (`root`):** `HookEntry` and `SystemUiLifecycleHook` compose
+  `listOf(XiaomiHostModule, SamsungHostModule)` behind `SystemUiOemHost` and have zero incoming
+  dependencies. Cross-OEM imports between `root.xiaomi.*` and `root.samsung`, as well as upward
+  imports from host-neutral packages into OEM packages, fail the unit test gate.
 
 Package identity:
 
@@ -64,6 +108,32 @@ ends.
   The full-screen stack host is never treated as content geometry.
 - The AOD renderer remains in the inner `AODView` root overlay. It never participates in Xiaomi
   clock-container measurement.
+- Samsung hosts reach the same host-neutral renderer and `AodSurfaceController` through an
+  independent `SamsungAodHostAdapter` (`root.samsung`): `DozeService` drives an in-process
+  AOD plugin (`com.samsung.android.app.aodservice`, same UID and process as SystemUI) and passes the
+  notification panel view to it. `SamsungAodSurfaceHook` takes that view group at
+  `startAlwaysOnDisplay()` and attaches `SamsungAodHostAdapter`, detaching at
+  `stopAlwaysOnDisplay()`. The stock-content container is the child tagged `aod_overlay_container`,
+  which stays empty on Samsung while the plugin draws directly into the panel.
+  `SamsungPluginStockGeometry` therefore measures stock rows from views owned by the AOD plugin's
+  class loader (resolved from its APK, not from class names), treating panel-spanning bounds as
+  unmeasurable rather than reserving the whole panel. With stock content visible the lyrics take
+  the free run between the measured rows (below the notification row, above the battery), which
+  follows the panel's own measurement rather than any device geometry. Full-screen canvas mode uses
+  `SamsungPluginStockSuppressor` to hide those plugin subtrees and hold `View.GONE` across plugin
+  ticks via `OnPreDrawListener`, restoring prior visibility on every exit path. Samsung hosts
+  resolve only `AOD_SURFACE` until equivalent position, lifetime, brightness, and wake seams exist,
+  so every other capability stays fail-closed rather than silently inert. Because Samsung's
+  `DozeService` drops to `STATE_DOZE_SUSPEND` unless a client holds `PowerManager.DRAW_WAKE_LOCK`,
+  `SamsungDrawWakeLease` renews a bounded non-reference-counted `DRAW_WAKE_LOCK`
+  (`HyperGlow:AodDraw`, 5.5 s lease renewed every 2.75 s) only while playing lyrics render or
+  animate, settles for 500 ms on pause/hide so SurfaceFlinger composites the frozen or cleared frame
+  before returning to `STATE_DOZE_SUSPEND`, and releases immediately on detach or scene exit.
+  Xiaomi hosts keep `XiaomiHandlerDozeCadence` (16 ms Handler doze frames); Samsung AOD hosts use
+  `SamsungAlpmVsyncCadence` (`Choreographer.FrameCallback` paced at 30 ms / `30.0 Hz`, matching
+  Samsung OLED ALPM hardware TE) with a two-frame post-draw sync backpressure drain
+  (`VsyncBackpressureTracker`) so 60/120 Hz `VSyncTracker` clocks do not saturate the BLAST
+  BufferQueue, while lockscreen uses `UnthrottledVsyncCadence`.
 - The optional full-screen canvas mode hides Xiaomi's clock-or-image container only while lyrics
   render and restores it on every exit path; managed translation stays off while hidden. The
   optional orientation mode can hold portrait, hold landscape, or follow the accelerometer in
@@ -132,8 +202,19 @@ visible lyric row, mirrored for RTL lyrics. Word/syllable timing remains unchang
 ## Security And Lifecycle
 
 - Producer endpoints accept only UIDs containing `com.spotify.music`.
-- The app declares `forceQueryable` so Spotify can discover its bridge service and provider without
-  changing Spotify's manifest. Package visibility does not grant access; both endpoints validate caller UID.
+- Android's `AppsFilter` honors `android:forceQueryable` only for system/preinstalled apps, so
+  package visibility filtering hides user-installed `com.eza.hyperglow` from Spotify's UID.
+  `SpotifyBridgeAccess.grant` issues a bridge-provider URI permission grant to `com.spotify.music`,
+  which gives Spotify's UID implicit visibility to resolve the producer service and provider.
+  Updating Spotify removes non-retained implicit visibility grants for Spotify's UID while
+  HyperGlow's foreground-service process stays alive. Because Android 8.0+ blocks manifest
+  receivers for `ACTION_PACKAGE_ADDED` and `ACTION_PACKAGE_REPLACED` (only
+  `ACTION_MY_PACKAGE_REPLACED` is exempt), HyperGlow registers `SpotifyPackageReceiver` dynamically
+  on the application context (`ContextCompat.RECEIVER_NOT_EXPORTED`, which rejects third-party
+  senders while accepting `SYSTEM_UID` protected package broadcasts on API 31+) to repeat the grant
+  when Spotify is added or replaced, and re-grants on `SpicyLyricBridgeProvider.onCreate`,
+  `HyperGlowApplication.onCreate`, `AodLyricBridgeService` create/start/bind, and
+  `MainActivity.onStart`. Both producer endpoints validate caller UID.
 - AOD callback accepts only system UID containing `com.android.systemui`.
 - The app process promotes `AodLyricBridgeService` to a `specialUse` foreground service through
   explicit start attempts at application creation, activity creation, and SystemUI binding, because
@@ -148,6 +229,11 @@ visible lyric row, mirrored for RTL lyrics. Word/syllable timing remains unchang
 - Closed producer render-mode strings are normalized once at bridge ingress. Current values are
   preserved, known legacy aliases are canonicalized, unknown values use producer-safe defaults, and
   custom text size is clamped before state enters projection/rendering.
+- A queued sample superseded by a fresh sample of the same validated session is skipped without
+  releasing playback. Projection tickers follow session identity and freshness; publication still
+  requires the exact current sample and document. Final validation and publication hold the same
+  guard monitor as invalidation, so an in-flight visible commit cannot follow a terminal release.
+  A rejected projection tick cannot refresh the previous snapshot.
 - The producer retains at most one bounded immutable state and one compressed document for the
   current session. Each Binder connection receives state first, then document, once. Android has no
   automatic reconnect for a bound-service client: after the app process dies the client receives
@@ -194,7 +280,10 @@ visible lyric row, mirrored for RTL lyrics. Word/syllable timing remains unchang
   displays, bouncer/auth entry, stale state, or insufficient safe geometry.
 - While visible playback is active, including loading/no-lyrics fallback, a 4-second bounded heartbeat
   refreshes snapshot freshness.
-  It pulses Xiaomi's AOD draw wake lock for 5.5 seconds only when AOD keepalive is enabled.
+  On Xiaomi hosts with `AOD_LIFETIME_GUARD`, it pulses Xiaomi's AOD draw wake lock for 5.5 seconds
+  only when AOD keepalive is enabled. On surface-only hosts without `mWakeLock` (Samsung), the AOD
+  controller renews a bounded `PowerManager.DRAW_WAKE_LOCK` while playing lyrics render or animate
+  and releases it on pause, idle, or detach so the display returns to `STATE_DOZE_SUSPEND`.
 - Device-verified `MiuiShowStyleController.smartHide()` and `hideDoze()` policy calls are suppressed
   only during the independent Spotify-playing AOD power session or a bounded playing-state transport
   grace. Each playing song
@@ -234,15 +323,29 @@ visible lyric row, mirrored for RTL lyrics. Word/syllable timing remains unchang
 ## Hook symbol resolution
 
 SystemUI tries bundled reflection first, then a local DexKit query when a symbol lookup fails.
-Both paths enforce the same owner name, member name, and parameter or field-type contract.
-Framework-owned symbols remain reflection-only. DexKit reads the owning loader's APK/JAR paths;
-it does not download symbols or infer renamed methods. An absent or ambiguous symbol disables
-only its dependent hook. Unverified builds attempt the same resolution policy.
+Ordered multi-shape candidates check bundled reflection across all candidates before falling back
+to DexKit. Both paths enforce the same owner name, member name, and parameter or field-type
+contract. Framework-owned symbols remain reflection-only. Framework and APEX JAR loaders never
+open DexKit, and in the default `DEXKIT_FALLBACK` mode host/plugin mismatches (`com.miui.aod.*` on
+SystemUI APKs, Samsung AOD hooks on non-Samsung hosts, and Xiaomi hooks on Samsung hosts) fail
+closed via registered `SymbolFallbackFilter` gates before DexKit runs. The explicit diagnostic
+`SymbolPolicy.DEXKIT_ONLY` mode (selectable via `debug.hyperglow.symbols=dexkit-only` and never
+the default) intentionally bypasses reflection and OEM fallback filters to exercise DexKit
+resolution directly. DexKit reads the owning
+loader's eligible APK paths; it does not download symbols or infer renamed methods. An absent or
+ambiguous symbol disables only its dependent hook. Unverified builds attempt the same resolution
+policy.
 
-Resolved members and permanent misses are cached per loader without retaining retired loaders.
-Native loading waits for application context when APK extraction is needed, with three bounded
-extraction attempts. Missing native access leaves the bundled hooks usable. Bridges are deduplicated
-by APK path and closed during module retirement. Resolution runs during installation, not drawing.
+Resolved members and permanent misses are cached in memory per loader without retaining retired
+loaders, and DexKit outcomes (including Samsung's `PluginAOD` entry) persist in a version- and
+APK-stamp-keyed disk cache under SystemUI's code cache directory. Package load attaches that cache
+from `ApplicationInfo` before the first lookup (and `Application.onCreate()` confirms it), so warm
+SystemUI restarts avoid DexKit scans. Native loading waits for application context when APK
+extraction is needed, with three bounded extraction attempts. Missing native access leaves the
+bundled hooks usable. Native bridges are deduplicated per APK path inside an install batch and
+closed promptly when the outermost active scope exits; module retirement defers closing borrowed
+bridges until active scopes finish and fences off stale cache writes via a monotonic generation.
+Resolution runs during installation, not drawing.
 
 ## User-triggered diagnostic reporting
 
@@ -251,15 +354,15 @@ temporary guided-capture state, payload preview, HTTPS upload, and GitHub issue 
 never performs network or repository work. It contributes only the UID-validated capability report
 and privacy-safe `HyperGlow` log events already governed by the logging contract.
 
-Capability protocol v2 adds report time, effective profile state, experimental state, raw exact-symbol
-probe results, and the resolved capability set. The app accepts v1 during app/SystemUI process update
-transitions. Raw probes include the AOD host container and lockscreen controller/host/geometry seams.
-Capabilities resolve from those probes alone: a build whose SystemUI/AOD version pair does not match
-the owner-verified baseline still runs every capability its symbols support, and reports itself as
-experimental-active. The version match is reported, not enforced, because the same symbols appear on
-most builds and an unverified build otherwise produces no evidence at all. Fail-closed applies per
-symbol, so a missing seam removes its own capability and nothing else. Stored appearance preferences
-remain separate from compatibility state.
+Capability protocol v2 adds report time, effective profile state, raw exact-symbol probe results,
+and the resolved capability set; legacy `verifiedRuntimeProfile` and `experimentalModeActive` wire
+fields remain `false`, while the app still decodes v1 and retired v2 profile-state values during
+app/SystemUI process update transitions. Raw probes include the AOD host container and lockscreen
+controller/host/geometry seams. Capabilities resolve from those probes alone: protocol v2 emits
+`available` whenever a usable AOD or lockscreen surface resolves and `unsupported_profile`
+otherwise, reporting resolved capability coverage as a ratio (`available/total`) rather than gating
+on build-version matching. Fail-closed applies per symbol, so a missing seam removes its own
+capability and nothing else. Stored appearance preferences remain separate from compatibility state.
 
 Guided capture temporarily enables existing diagnostic logging and publishes the normal compiled
 configuration. Finish executes only fixed, bounded root commands with no user-controlled shell text.

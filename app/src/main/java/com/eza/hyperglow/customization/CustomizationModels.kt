@@ -196,3 +196,8 @@ internal fun normalizeSongInfoArtistSizePercent(value: Int): Int =
     } else {
         DEFAULT_SONG_INFO_ARTIST_SIZE_PERCENT
     }
+
+internal fun normalizePauseLingerMs(value: Long): Long = when (value) {
+    -1L, 0L, 5_000L, 10_000L, 30_000L -> value
+    else -> 5_000L
+}

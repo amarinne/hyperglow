@@ -324,6 +324,19 @@ internal data class SpicyDocumentSessionIdentity(
 internal class SpicyDocumentCommitOrder {
     private var session: SpicyDocumentSessionIdentity? = null
     private var revision = -1L
+    private var arrival = 0L
+
+    /**
+     * The arrival revision for the next document.
+     *
+     * It belongs to the commit order rather than to the service because the service is destroyed
+     * and recreated whenever the producer reconnects — turning the bridge off and on does it — while
+     * this order survives in the process. A counter scoped to the service restarted at 1 against an
+     * already committed revision of 7 for the same session, so the replayed document was rejected as
+     * stale and the song ran untimed for the rest of the track.
+     */
+    @Synchronized
+    fun nextArrivalRevision(): Long = ++arrival
 
     @Synchronized
     fun accept(identity: SpicyDocumentSessionIdentity, nextRevision: Long): Boolean {
@@ -403,6 +416,13 @@ object SpicyBridgeDocumentStore {
     private val mutableState = MutableStateFlow<SpicyBridgeDocument?>(null)
     val state = mutableState.asStateFlow()
     private val commitOrder = SpicyDocumentCommitOrder()
+
+    /**
+     * The arrival revision for the next document, shared by every service instance in this process.
+     * The service asks for it on the binder thread so that arrival order survives the worker queue.
+     */
+    internal fun nextArrivalRevision(): Long = commitOrder.nextArrivalRevision()
+
 
     /** Null when the document was committed; otherwise why it was dropped. */
     internal fun accept(

@@ -2,15 +2,14 @@ package com.eza.hyperglow.aod
 
 import android.content.Context
 import android.os.SystemClock
-import com.eza.hyperglow.AppLog
-import com.eza.hyperglow.RuntimeCustomization
+import com.eza.hyperglow.logging.AppLog
 import com.eza.hyperglow.bridge.SpicyBridgeDocument
 import com.eza.hyperglow.bridge.SpicyBridgeState
+import com.eza.hyperglow.bridge.SpicyBridgeStore
 import com.eza.hyperglow.bridge.spicyBridgeDocumentMismatch
-import com.eza.hyperglow.customization.CustomizationRepository
 import com.eza.hyperglow.customization.SceneCompiler
 import com.eza.hyperglow.producer.LyricProducerArbiter
-import com.eza.hyperglow.root.projection.currentProcessUserId
+import com.eza.hyperglow.logging.currentProcessUserId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -80,6 +79,15 @@ internal class ProjectionPublicationGuard {
         candidate === current &&
         ProjectionSessionIdentity.from(candidate) == token.session &&
         capturedDocument === currentDocument
+
+    // Invalidation waits for an accepted commit, or wins before its final validation. The lock
+    // order is engine -> guard -> bridge; the bridge never acquires the guard or engine monitor.
+    @Synchronized
+    fun publishIfCurrent(validate: () -> Boolean, publish: () -> Unit): Boolean {
+        if (!validate()) return false
+        publish()
+        return true
+    }
 }
 
 internal class ProjectionReleaseGate {
@@ -96,6 +104,20 @@ internal class ProjectionReleaseGate {
     @Synchronized
     fun isCurrent(token: Long): Boolean = token == generation
 }
+
+internal fun isFreshProjectionSession(
+    current: SpicyBridgeState?,
+    expected: ProjectionSessionIdentity,
+    nowElapsedMs: Long
+): Boolean = current != null && ProjectionSessionIdentity.from(current) == expected &&
+    nowElapsedMs - current.receivedAtElapsedMs <= SpicyBridgeStore.STALE_AFTER_MS
+
+internal fun shouldSkipSupersededProjectionSample(
+    sample: SpicyBridgeState,
+    current: SpicyBridgeState?,
+    nowElapsedMs: Long
+): Boolean = sample !== current &&
+    isFreshProjectionSession(current, ProjectionSessionIdentity.from(sample), nowElapsedMs)
 
 object AodProjectionEngine {
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
@@ -143,6 +165,12 @@ object AodProjectionEngine {
 
     @Synchronized
     private fun handleState(state: SpicyBridgeState?) {
+        // A queued sample can be replaced by another Binder update before collection. Skip it
+        // before changing session/document state; the current sample will drive pause or playback.
+        if (state != null && shouldSkipSupersededProjectionSample(
+                state, producers.currentState(), SystemClock.elapsedRealtime()
+            )
+        ) return
         val publicationToken = publicationGuard.begin(state)
         if (state == null) {
             stopScheduler()
@@ -161,6 +189,10 @@ object AodProjectionEngine {
         }
         cancelRelease()
         if (!producers.isCurrentActive(state)) {
+            if (shouldSkipSupersededProjectionSample(
+                    state, producers.currentState(), SystemClock.elapsedRealtime()
+                )
+            ) return
             cancelPauseConfirmation()
             releaseNow(playbackActive = false)
             return
@@ -204,14 +236,14 @@ object AodProjectionEngine {
         scheduler = scope.launch {
             while (true) {
                 val current = producers.currentState() ?: break
-                if (!producers.isCurrentActive(current) ||
-                    current.status != "ready" || !current.playing ||
-                    ProjectionSessionIdentity.from(current) != expectedSession
+                val now = SystemClock.elapsedRealtime()
+                if (!isFreshProjectionSession(current, expectedSession, now) ||
+                    current.status != "ready" || !current.playing
                 ) break
                 val publicationToken = publicationGuard.current(current) ?: break
-                val now = SystemClock.elapsedRealtime()
-                project(current, now, publicationToken)
-                if (keepAliveDue(lastKeepAliveAt, now)) {
+                // A replaced sample must not stop this session's ticker. Final publication still
+                // requires the exact live sample; a rejected tick cannot renew the old snapshot.
+                if (project(current, now, publicationToken) && keepAliveDue(lastKeepAliveAt, now)) {
                     AodStateBridge.refreshVisibleState()
                     lastKeepAliveAt = now
                 }
@@ -227,17 +259,17 @@ object AodProjectionEngine {
         if (transitionKeepAlive?.isActive == true && fallbackSession == expected) return
         stopStatusKeepAlive()
         fallbackSession = expected
+        val expectedSession = ProjectionSessionIdentity.from(state)
         transitionKeepAlive = scope.launch {
             while (true) {
                 delay(FALLBACK_REFRESH_INTERVAL_MS)
                 val current = producers.currentState() ?: break
-                if (!producers.isCurrentActive(current) ||
+                val now = SystemClock.elapsedRealtime()
+                if (!isFreshProjectionSession(current, expectedSession, now) ||
                     !canRefreshFallback(expected, current)
                 ) break
                 val publicationToken = publicationGuard.current(current) ?: break
-                val now = SystemClock.elapsedRealtime()
-                project(current, now, publicationToken)
-                if (keepAliveDue(lastKeepAliveAt, now)) {
+                if (project(current, now, publicationToken) && keepAliveDue(lastKeepAliveAt, now)) {
                     AodStateBridge.refreshVisibleState()
                     lastKeepAliveAt = now
                 }
@@ -391,7 +423,7 @@ object AodProjectionEngine {
         state: SpicyBridgeState,
         now: Long = SystemClock.elapsedRealtime(),
         publicationToken: ProjectionPublicationToken
-    ) {
+    ): Boolean {
         publishCustomizationIfDue(now)
         val capturedDocument = producers.currentDocument()
         val document = capturedDocument?.takeIf { it.matches(state) }
@@ -421,17 +453,22 @@ object AodProjectionEngine {
             powerSessionPolicy = powerSessionPolicy,
             responseCreditOutroPolicy = responseCreditOutroPolicy
         )
-        if (!publicationGuard.canPublish(
-                token = publicationToken,
-                candidate = state,
-                current = producers.currentState(),
-                capturedDocument = capturedDocument,
-                currentDocument = producers.currentDocument()
-            ) || !producers.isCurrentActive(state) || !state.playing
-        ) return
-        logKeepAliveEdge(projectedState.keepAlive, document, state)
-        lastKeepAliveIntent = projectedState.keepAlive
-        AodStateBridge.publish(projectedState)
+        return publicationGuard.publishIfCurrent(
+            validate = {
+                publicationGuard.canPublish(
+                    token = publicationToken,
+                    candidate = state,
+                    current = producers.currentState(),
+                    capturedDocument = capturedDocument,
+                    currentDocument = producers.currentDocument()
+                ) && producers.isCurrentActive(state) && state.playing
+            },
+            publish = {
+                logKeepAliveEdge(projectedState.keepAlive, document, state)
+                lastKeepAliveIntent = projectedState.keepAlive
+                AodStateBridge.publish(projectedState)
+            }
+        )
     }
 
     /**

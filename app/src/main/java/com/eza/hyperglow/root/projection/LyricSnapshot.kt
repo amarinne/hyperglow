@@ -4,7 +4,9 @@ import com.eza.hyperglow.aod.AodStateWireLimits
 import com.eza.hyperglow.aod.AodStateWireMessage
 import com.eza.hyperglow.aod.normalizeAodBurnInInterval
 import com.eza.hyperglow.aod.normalizeAodBurnInPattern
-import com.eza.hyperglow.aod.normalizePauseLingerMs
+import com.eza.hyperglow.customization.normalizePauseLingerMs
+
+internal const val PAUSED_AOD_KEEP_ALIVE_MS = 30_000L
 
 internal data class LyricWord(
     val text: String,

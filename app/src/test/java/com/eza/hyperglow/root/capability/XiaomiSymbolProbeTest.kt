@@ -1,5 +1,6 @@
 package com.eza.hyperglow.root.capability
 
+import com.eza.hyperglow.root.symbols.SymbolProbeHelpers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -25,20 +26,20 @@ class XiaomiSymbolProbeTest {
 
     @Test
     fun fieldProbeFindsAFieldDeclaredOnTheClass() {
-        assertTrue(XiaomiCapabilityResolver.hasField(loader, subject, "ownField"))
+        assertTrue(SymbolProbeHelpers.hasField(loader, subject, "ownField"))
     }
 
     /** The regression this walk exists for: a ROM refactor hoisting a field into a base class. */
     @Test
     fun fieldProbeFindsAnInheritedField() {
-        assertTrue(XiaomiCapabilityResolver.hasField(loader, subject, "hoistedField"))
+        assertTrue(SymbolProbeHelpers.hasField(loader, subject, "hoistedField"))
     }
 
     @Test
     fun fieldProbeStillRejectsAnAbsentFieldAndAWrongType() {
-        assertFalse(XiaomiCapabilityResolver.hasField(loader, subject, "noSuchField"))
+        assertFalse(SymbolProbeHelpers.hasField(loader, subject, "noSuchField"))
         assertFalse(
-            XiaomiCapabilityResolver.hasField(
+            SymbolProbeHelpers.hasField(
                 loader,
                 subject,
                 "hoistedField",
@@ -46,7 +47,7 @@ class XiaomiSymbolProbeTest {
             )
         )
         assertTrue(
-            XiaomiCapabilityResolver.hasField(
+            SymbolProbeHelpers.hasField(
                 loader,
                 subject,
                 "hoistedField",
@@ -57,15 +58,15 @@ class XiaomiSymbolProbeTest {
 
     @Test
     fun fieldProbeRejectsAnUnloadableClassOrExpectedType() {
-        assertFalse(XiaomiCapabilityResolver.hasField(loader, "no.such.Class", "ownField"))
+        assertFalse(SymbolProbeHelpers.hasField(loader, "no.such.Class", "ownField"))
         assertFalse(
-            XiaomiCapabilityResolver.hasField(loader, subject, "ownField", "no.such.Type")
+            SymbolProbeHelpers.hasField(loader, subject, "ownField", "no.such.Type")
         )
     }
 
     @Test
     fun methodProbeFindsAMethodDeclaredOnTheClass() {
-        assertTrue(XiaomiCapabilityResolver.hasMethod(loader, subject, "ownMethod", "int"))
+        assertTrue(SymbolProbeHelpers.hasMethod(loader, subject, "ownMethod", "int"))
     }
 
     /**
@@ -75,16 +76,16 @@ class XiaomiSymbolProbeTest {
      */
     @Test
     fun methodProbeDoesNotResolveAnInheritedMethod() {
-        assertFalse(XiaomiCapabilityResolver.hasMethod(loader, subject, "hoistedMethod"))
+        assertFalse(SymbolProbeHelpers.hasMethod(loader, subject, "hoistedMethod"))
         assertTrue(
-            XiaomiCapabilityResolver.hasMethod(loader, ProbeBase::class.java.name, "hoistedMethod")
+            SymbolProbeHelpers.hasMethod(loader, ProbeBase::class.java.name, "hoistedMethod")
         )
     }
 
     @Test
     fun methodProbeRejectsAWrongSignature() {
-        assertFalse(XiaomiCapabilityResolver.hasMethod(loader, subject, "ownMethod"))
-        assertFalse(XiaomiCapabilityResolver.hasMethod(loader, subject, "noSuchMethod"))
+        assertFalse(SymbolProbeHelpers.hasMethod(loader, subject, "ownMethod"))
+        assertFalse(SymbolProbeHelpers.hasMethod(loader, subject, "noSuchMethod"))
     }
 
     @Test

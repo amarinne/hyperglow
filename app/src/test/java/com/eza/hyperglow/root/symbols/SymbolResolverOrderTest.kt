@@ -1,6 +1,6 @@
 package com.eza.hyperglow.root.symbols
 
-import com.eza.hyperglow.root.hookIdFor
+import com.eza.hyperglow.root.platform.hookIdFor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
@@ -47,8 +47,10 @@ class SymbolResolverOrderTest {
     fun missingCandidateFallsThroughToTheNext() {
         val absent = SymbolRequest.method(owner, "absent", "boolean")
         val present = SymbolRequest.method(owner, "morph", "boolean", "boolean")
+        val beforeDexQueries = SymbolResolver.stats().dexKitQueries
 
         assertNotNull(SymbolResolver.resolveMethodInOrder(loader, "test", listOf(absent, present)))
+        assertEquals(beforeDexQueries, SymbolResolver.stats().dexKitQueries)
     }
 
     @Test

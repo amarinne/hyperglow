@@ -1,63 +1,290 @@
 package com.eza.hyperglow.root.symbols
 
-import com.eza.hyperglow.root.HookLogger
-import io.github.libxposed.api.XposedInterface
+import com.eza.hyperglow.root.platform.HookLogger
 import org.luckypray.dexkit.DexKitBridge
+import org.luckypray.dexkit.query.FindClass
+import org.luckypray.dexkit.query.FindField
+import org.luckypray.dexkit.query.FindMethod
+import java.io.Closeable
 import java.io.File
+import java.lang.reflect.Field
+import java.lang.reflect.Method
 import java.util.WeakHashMap
 import java.util.zip.ZipFile
 
+internal data class LoaderClasspath(
+    val rawPaths: List<String>,
+    val eligiblePaths: List<String>
+) {
+    /** True when the loader only carries excluded framework/apex dex archives. */
+    val isFrameworkOnlyLoader: Boolean
+        get() = rawPaths.isNotEmpty() && eligiblePaths.isEmpty()
+}
+
+internal data class AcquiredBridges(
+    val bridges: List<DexBridgeHandle>,
+    /** True only when every eligible APK on the loader opened cleanly during this scan. */
+    val completeCoverage: Boolean,
+    /** True when an empty [bridges] result should stop retrying in memory for this loader. */
+    val permanentWhenEmpty: Boolean
+)
+
 /**
- * Loads `libdexkit.so` into the SystemUI process and owns one DexKit bridge per classpath apk.
+ * Thin seam over `DexKitBridge` so bridge lifecycle, batch reuse, and closure are testable on the
+ * JVM without `libdexkit.so`.
+ */
+internal interface DexBridgeHandle : Closeable {
+    val dexNum: Int
+    fun findClasses(query: FindClass, loader: ClassLoader): List<() -> Class<*>>
+    fun findMethods(query: FindMethod, loader: ClassLoader): List<() -> Method>
+    fun findFields(query: FindField, loader: ClassLoader): List<() -> Field>
+    fun findInterfaceMethods(
+        descriptor: InterfaceMethodDescriptor,
+        loader: ClassLoader
+    ): List<Pair<InterfaceMethodCandidate, () -> Method>>
+}
+
+private class RealDexBridgeHandle(
+    private val bridge: DexKitBridge
+) : DexBridgeHandle {
+    override val dexNum: Int
+        get() = bridge.getDexNum()
+
+    override fun findClasses(query: FindClass, loader: ClassLoader): List<() -> Class<*>> =
+        bridge.findClass(query).map { data -> { data.getInstance(loader) } }
+
+    override fun findMethods(query: FindMethod, loader: ClassLoader): List<() -> Method> =
+        bridge.findMethod(query).map { data -> { data.getMethodInstance(loader) } }
+
+    override fun findFields(query: FindField, loader: ClassLoader): List<() -> Field> =
+        bridge.findField(query).map { data -> { data.getFieldInstance(loader) } }
+
+    override fun findInterfaceMethods(
+        descriptor: InterfaceMethodDescriptor,
+        loader: ClassLoader
+    ): List<Pair<InterfaceMethodCandidate, () -> Method>> =
+        bridge.findMethod(descriptor.toDexKitQuery()).map { data ->
+            val candidate = InterfaceMethodCandidate(
+                ownerClassName = data.declaredClassName,
+                methodName = data.methodName,
+                interfaceNames = data.declaredClass?.interfaces?.map { it.name }?.toSet().orEmpty(),
+                parameterTypeNames = data.paramTypeNames,
+                returnTypeName = data.returnTypeName
+            )
+            candidate to { data.getMethodInstance(loader) }
+        }
+
+    override fun close() {
+        bridge.close()
+    }
+}
+
+/**
+ * Excludes framework and APEX JARs that cannot host SystemUI or AOD plugins.
+ */
+internal fun isDexKitEligiblePath(path: String): Boolean {
+    val lower = path.trim().lowercase()
+    if (!lower.endsWith(".apk") && !lower.endsWith(".jar")) return false
+    if (lower.startsWith("/apex/")) return false
+    if (lower.contains("/framework/")) return false
+    return true
+}
+
+/**
+ * Loads `libdexkit.so` into the SystemUI process and scopes native `DexKitBridge` handles to
+ * active scan batches.
  *
- * Measured on the owner device: `DexKitBridge.create(loader, useMemoryDexFile)` came back with
- * zero dexes on the Xiaomi SystemUI loaders, so the bridge is opened per classpath apk instead.
- * The stock SystemUI plugin class loader serves the base SystemUI apk plus the keyguard plugin
- * apk, and Xiaomi's AOD dex arrives on its own loader; a bridge is opened for each path the
- * loader's dex path list names, and the scope is logged so the comparison arms stay verifiable.
+ * Bridges are deduplicated per APK path inside a batch (`withBridgeScope`) and closed as soon as
+ * the outermost active scope exits, so SystemUI never retains native DEX index memory after
+ * bootstrap or plugin arrival.
  */
 object DexKitRuntime {
     private const val LIB_NAME = "dexkit"
     private const val TAG = "DexKitRuntime"
+    private const val NATIVE_FAIL_LIMIT = 3
 
-    // APK paths are stable deduplication keys. Loader bookkeeping must remain collectible.
-    private val apkBridges = HashMap<String, DexKitBridge>()
-    private val loaderBridges = WeakHashMap<ClassLoader, List<DexKitBridge>>()
+    // Open handles exist only while an active scan batch or single scoped query is running.
+    private val apkBridges = HashMap<String, DexBridgeHandle>()
+    private val activeLoaderBridges = WeakHashMap<ClassLoader, List<DexBridgeHandle>>()
+    // Bridges retired by hot reload while an active scope still borrows them; closed when the last scope exits.
+    private val retiredBridges = ArrayList<DexBridgeHandle>()
+    // Tracks loaders that already completed a bridge attempt (including empty/excluded classpaths)
+    // independently of open native handles, so releasing bridges never breaks permanent-miss state.
+    private val completedLoaders = WeakHashMap<ClassLoader, Boolean>()
+    // Tracks loaders where every eligible APK opened cleanly, so permanent negative misses are safe to cache.
+    private val completeCoverageLoaders = WeakHashMap<ClassLoader, Boolean>()
+    private var activeScopeCount = 0
+
     private var nativeLoaded = false
     private var libraryLoadAttempted = false
     private var extractionFailures = 0
-    private const val NATIVE_FAIL_LIMIT = 3
+
+    // Optional JVM unit-test overrides; null in production.
+    @Volatile
+    private var testClasspathEnumerator: ((ClassLoader) -> List<String>)? = null
+    @Volatile
+    private var testBridgeOpener: ((String) -> DexBridgeHandle?)? = null
+    @Volatile
+    private var testNativeReady: Boolean? = null
+    @Volatile
+    private var testStampProvider: ((String) -> ApkStamp)? = null
+
+    /**
+     * Scopes native bridge lifetime to [block]. Nested scopes reuse open bridges; all bridges are
+     * closed once the outermost scope finishes.
+     */
+    fun <T> withBridgeScope(block: () -> T): T {
+        beginBridgeScope()
+        return try {
+            block()
+        } finally {
+            endBridgeScope()
+        }
+    }
 
     @Synchronized
+    internal fun beginBridgeScope() {
+        activeScopeCount += 1
+    }
+
+    @Synchronized
+    internal fun endBridgeScope() {
+        if (activeScopeCount <= 0) return
+        activeScopeCount -= 1
+        if (activeScopeCount == 0) {
+            closeOpenBridgesLocked()
+        }
+    }
+
+    /**
+     * Closes idle native bridges without discarding resolved symbol caches or permanent-result
+     * loader markers. If another thread is inside an active scope, bridges close when it exits.
+     */
+    @Synchronized
+    fun releaseBridges() {
+        if (activeScopeCount == 0) {
+            closeOpenBridgesLocked()
+        }
+    }
+
+    /**
+     * Hot-reload boundary: retires current bridges and forgets completed loader state.
+     * Bridges borrowed by an in-flight scope stay open until that scope exits so concurrent
+     * callbacks never observe a closed handle mid-query.
+     */
+    @Synchronized
     fun clearBridges() {
-        apkBridges.values.forEach { it.close() }
+        retiredBridges.addAll(apkBridges.values)
         apkBridges.clear()
-        loaderBridges.clear()
+        activeLoaderBridges.clear()
+        completedLoaders.clear()
+        completeCoverageLoaders.clear()
+        if (activeScopeCount == 0) {
+            closeRetiredBridgesLocked()
+        }
         // A loaded library remains mapped in this process; never truncate or reload its file.
     }
 
     @Synchronized
-    fun hasPermanentResult(loader: ClassLoader): Boolean =
-        loaderBridges.containsKey(loader) || extractionFailures >= NATIVE_FAIL_LIMIT
+    internal fun openBridgeCount(): Int = apkBridges.size + retiredBridges.size
 
     @Synchronized
-    fun ensureBridges(
-        module: XposedInterface,
+    fun hasPermanentResult(loader: ClassLoader): Boolean =
+        completedLoaders.containsKey(loader) || extractionFailures >= NATIVE_FAIL_LIMIT
+
+    @Synchronized
+    fun hasCompleteCoverage(loader: ClassLoader): Boolean =
+        completeCoverageLoaders.containsKey(loader)
+
+    internal fun classpathInfo(hostClassLoader: ClassLoader): LoaderClasspath {
+        val raw = (testClasspathEnumerator?.invoke(hostClassLoader) ?: enumerate(hostClassLoader))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        val eligible = raw.filter(::isDexKitEligiblePath)
+        return LoaderClasspath(rawPaths = raw, eligiblePaths = eligible)
+    }
+
+    fun isFrameworkOnlyLoader(hostClassLoader: ClassLoader): Boolean =
+        classpathInfo(hostClassLoader).isFrameworkOnlyLoader
+
+    internal fun apkStamps(eligiblePaths: List<String>): List<ApkStamp> =
+        eligiblePaths.map { path ->
+            testStampProvider?.invoke(path) ?: run {
+                val file = File(path)
+                if (file.isFile) {
+                    ApkStamp(path, file.lastModified(), file.length())
+                } else {
+                    ApkStamp(path, 0L, 0L)
+                }
+            }
+        }
+
+    /**
+     * Runs [block] with the active bridges and per-scan coverage for [hostClassLoader].
+     * Automatically opens and closes a scope when called outside an outer [withBridgeScope],
+     * so standalone lookups never leak.
+     */
+    internal fun <T> withBridges(
+        moduleApkPathProvider: (() -> String?)?,
         hostClassLoader: ClassLoader,
-        hostContext: android.content.Context? = null
-    ): List<DexKitBridge> {
-        loaderBridges[hostClassLoader]?.let { return it }
-        val classpath = enumerate(hostClassLoader).filter {
-            it.endsWith(".apk") || it.endsWith(".jar")
-        }.distinct()
-        if (classpath.isEmpty()) {
-            loaderBridges[hostClassLoader] = emptyList()
-            return emptyList()
+        hostContext: android.content.Context? = null,
+        block: (AcquiredBridges) -> T
+    ): T = withBridgeScope {
+        val acquired = acquireBridges(moduleApkPathProvider, hostClassLoader, hostContext)
+        block(acquired)
+    }
+
+    @Synchronized
+    private fun acquireBridges(
+        moduleApkPathProvider: (() -> String?)?,
+        hostClassLoader: ClassLoader,
+        hostContext: android.content.Context?
+    ): AcquiredBridges {
+        activeLoaderBridges[hostClassLoader]?.let { cached ->
+            val complete = completeCoverageLoaders.containsKey(hostClassLoader)
+            return AcquiredBridges(
+                bridges = cached,
+                completeCoverage = complete,
+                permanentWhenEmpty = completedLoaders.containsKey(hostClassLoader) ||
+                    extractionFailures >= NATIVE_FAIL_LIMIT
+            )
+        }
+        val info = classpathInfo(hostClassLoader)
+        if (info.eligiblePaths.isEmpty()) {
+            // Only mark permanent when the classpath is real (e.g. framework-only JARs) or a module
+            // was actually installed; unit tests with null module and no pathList stay retryable.
+            val permanent = info.isFrameworkOnlyLoader || moduleApkPathProvider != null
+            if (permanent) {
+                completedLoaders[hostClassLoader] = true
+                completeCoverageLoaders[hostClassLoader] = true
+                activeLoaderBridges[hostClassLoader] = emptyList()
+            }
+            return AcquiredBridges(
+                bridges = emptyList(),
+                completeCoverage = permanent,
+                permanentWhenEmpty = permanent || extractionFailures >= NATIVE_FAIL_LIMIT
+            )
+        }
+        val nativeReady = testNativeReady ?: run {
+            val apkProvider = moduleApkPathProvider ?: return AcquiredBridges(
+                bridges = emptyList(),
+                completeCoverage = false,
+                permanentWhenEmpty = extractionFailures >= NATIVE_FAIL_LIMIT
+            )
+            loadNative(apkProvider, hostContext)
         }
         // Do not cache an empty result while native loading is waiting for application context.
-        if (!loadNative(module, hostContext)) return emptyList()
-        val created = ArrayList<DexKitBridge>()
-        for (path in classpath) {
+        if (!nativeReady) {
+            return AcquiredBridges(
+                bridges = emptyList(),
+                completeCoverage = false,
+                permanentWhenEmpty = extractionFailures >= NATIVE_FAIL_LIMIT
+            )
+        }
+        val created = ArrayList<DexBridgeHandle>()
+        var complete = true
+        for (path in info.eligiblePaths) {
             val existing = apkBridges[path]
             if (existing != null) {
                 created.add(existing)
@@ -65,22 +292,85 @@ object DexKitRuntime {
             }
             val started = System.nanoTime()
             try {
-                val bridge = DexKitBridge.create(path)
-                if (bridge.getDexNum() == 0) {
+                val bridge = openBridge(path)
+                if (bridge == null) {
+                    complete = false
+                    continue
+                }
+                if (bridge.dexNum == 0) {
                     bridge.close()
                     continue
                 }
                 apkBridges[path] = bridge
                 created.add(bridge)
-                HookLogger.i(TAG, "bridge created path=$path dexNum=${bridge.getDexNum()}")
+                runCatching {
+                    HookLogger.i(TAG, "bridge created path=$path dexNum=${bridge.dexNum}")
+                }
             } catch (error: Exception) {
-                HookLogger.w(TAG, "bridge failed path=$path", error)
+                complete = false
+                runCatching { HookLogger.w(TAG, "bridge failed path=$path", error) }
             } finally {
                 SymbolSourceLog.bridgeNanos(System.nanoTime() - started)
             }
         }
-        loaderBridges[hostClassLoader] = created
-        return created
+        if (complete) {
+            completedLoaders[hostClassLoader] = true
+            completeCoverageLoaders[hostClassLoader] = true
+            activeLoaderBridges[hostClassLoader] = created
+        }
+        return AcquiredBridges(
+            bridges = created,
+            completeCoverage = complete,
+            permanentWhenEmpty = complete || extractionFailures >= NATIVE_FAIL_LIMIT
+        )
+    }
+
+    private fun openBridge(path: String): DexBridgeHandle? {
+        testBridgeOpener?.let { return it(path) }
+        return RealDexBridgeHandle(DexKitBridge.create(path))
+    }
+
+    private fun closeOpenBridgesLocked() {
+        apkBridges.values.forEach { bridge ->
+            runCatching { bridge.close() }
+                .onFailure { runCatching { HookLogger.w(TAG, "bridge close failed", it) } }
+        }
+        apkBridges.clear()
+        activeLoaderBridges.clear()
+        closeRetiredBridgesLocked()
+    }
+
+    private fun closeRetiredBridgesLocked() {
+        retiredBridges.forEach { bridge ->
+            runCatching { bridge.close() }
+                .onFailure { runCatching { HookLogger.w(TAG, "retired bridge close failed", it) } }
+        }
+        retiredBridges.clear()
+    }
+
+    @Synchronized
+    internal fun setTestOverridesForUnitTest(
+        classpathEnumerator: ((ClassLoader) -> List<String>)? = null,
+        bridgeOpener: ((String) -> DexBridgeHandle?)? = null,
+        nativeReady: Boolean? = null,
+        stampProvider: ((String) -> ApkStamp)? = null
+    ) {
+        testClasspathEnumerator = classpathEnumerator
+        testBridgeOpener = bridgeOpener
+        testNativeReady = nativeReady
+        testStampProvider = stampProvider
+    }
+
+    @Synchronized
+    internal fun resetTestOverridesForUnitTest() {
+        testClasspathEnumerator = null
+        testBridgeOpener = null
+        testNativeReady = null
+        testStampProvider = null
+        activeScopeCount = 0
+        closeOpenBridgesLocked()
+        completedLoaders.clear()
+        completeCoverageLoaders.clear()
     }
 
     /** Walks the loader's dex path list; the field is declared on BaseDexClassLoader. */
@@ -131,7 +421,7 @@ object DexKitRuntime {
     }
 
     private fun loadNative(
-        module: XposedInterface,
+        moduleApkPathProvider: () -> String?,
         hostContext: android.content.Context?
     ): Boolean {
         if (nativeLoaded) return true
@@ -144,21 +434,23 @@ object DexKitRuntime {
             } catch (_: UnsatisfiedLinkError) {
                 // Expected when LSPosed does not expose the module's APK native search path.
             } catch (error: SecurityException) {
-                HookLogger.w(TAG, "native search path unavailable", error)
+                runCatching { HookLogger.w(TAG, "native search path unavailable", error) }
             }
         }
         // Pre-application misses do not consume the bounded extraction attempts.
         if (hostContext == null || extractionFailures >= NATIVE_FAIL_LIMIT) return false
         try {
+            val moduleApk = moduleApkPathProvider()
+                ?: throw IllegalStateException("module APK path unavailable")
             val path = resolveExtractDir(hostContext)
-            extractLib(module.getModuleApplicationInfo().sourceDir, path)
+            extractLib(moduleApk, path)
             System.load(path.absolutePath)
             nativeLoaded = true
             return true
         } catch (error: UnsatisfiedLinkError) {
-            HookLogger.w(TAG, "native extraction could not load", error)
+            runCatching { HookLogger.w(TAG, "native extraction could not load", error) }
         } catch (error: Exception) {
-            HookLogger.w(TAG, "native extraction unavailable", error)
+            runCatching { HookLogger.w(TAG, "native extraction unavailable", error) }
         }
         extractionFailures += 1
         return false

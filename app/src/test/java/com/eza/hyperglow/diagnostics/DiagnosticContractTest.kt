@@ -63,6 +63,29 @@ class DiagnosticContractTest {
     }
 
     @Test
+    fun descriptionValidationBlocksShortGibberishAndSecrets() {
+        assertEquals(DiagnosticDescriptionIssue.TOO_SHORT, validateDiagnosticDescription(""))
+        assertEquals(DiagnosticDescriptionIssue.TOO_SHORT, validateDiagnosticDescription("vhhb"))
+        assertEquals(DiagnosticDescriptionIssue.TOO_SHORT, validateDiagnosticDescription("not work"))
+        assertEquals(DiagnosticDescriptionIssue.TOO_SHORT, validateDiagnosticDescription("aaaaaaaaaa"))
+        val syntheticApiKey = listOf("sk", "abcdefghijklmnopqrstuvwxyz123456").joinToString("-")
+        val syntheticBearer = listOf("Bearer", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9").joinToString(" ")
+        assertEquals(
+            DiagnosticDescriptionIssue.CONTAINS_SECRET,
+            validateDiagnosticDescription("token $syntheticApiKey")
+        )
+        assertEquals(
+            DiagnosticDescriptionIssue.CONTAINS_SECRET,
+            validateDiagnosticDescription(syntheticBearer)
+        )
+        assertEquals(DiagnosticDescriptionIssue.VALID, validateDiagnosticDescription("无法使用"))
+        assertEquals(
+            DiagnosticDescriptionIssue.VALID,
+            validateDiagnosticDescription("AOD lyrics disappear after 5 seconds.")
+        )
+    }
+
+    @Test
     fun reportCodecAcceptsEveryXiaomiProfileState() {
         // Regression coverage for the whole enum, not just one value: PROFILE_STATES fell out of
         // sync with XiaomiProfileState once already (missing "available") and broke report

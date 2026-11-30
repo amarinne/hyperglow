@@ -1,7 +1,7 @@
 package com.eza.hyperglow.update
 
 import android.content.Context
-import com.eza.hyperglow.AppLog
+import com.eza.hyperglow.logging.AppLog
 import com.eza.hyperglow.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext

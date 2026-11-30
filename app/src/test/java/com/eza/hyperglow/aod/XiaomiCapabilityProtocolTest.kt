@@ -1,5 +1,8 @@
 package com.eza.hyperglow.aod
 
+import com.eza.hyperglow.root.capability.XiaomiCapabilityBundleCodec
+import com.eza.hyperglow.root.capability.XiaomiCapabilityWirePayload
+
 import com.eza.hyperglow.root.capability.XiaomiCapability
 import com.eza.hyperglow.root.capability.XiaomiProfileState
 import com.eza.hyperglow.root.capability.XiaomiSymbolProbe

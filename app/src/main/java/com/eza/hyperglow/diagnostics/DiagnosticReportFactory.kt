@@ -5,13 +5,13 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
 import com.eza.hyperglow.BuildConfig
-import com.eza.hyperglow.DiagnosticLoggingPreferences
+import com.eza.hyperglow.logging.DiagnosticLoggingPreferences
 import com.eza.hyperglow.aod.AodRenderPreferences
 import com.eza.hyperglow.aod.AodStateBridge
 import com.eza.hyperglow.aod.XiaomiCapabilityStore
 import com.eza.hyperglow.bridge.SpicyBridgeStore
 import com.eza.hyperglow.bridge.SpicyBridgeDocumentStore
-import com.eza.hyperglow.customization.CustomizationRepository
+import com.eza.hyperglow.aod.CustomizationRepository
 import com.eza.hyperglow.customization.SceneCompiler
 import java.time.Instant
 import java.util.concurrent.TimeUnit
@@ -45,7 +45,7 @@ internal object DiagnosticReportFactory {
         previousDiagnosticLogging: Boolean?,
         captured: CapturedDiagnosticData
     ): DiagnosticReportEnvelope {
-        require(description.isNotBlank() && description.utf8Size() <= DiagnosticLimits.DESCRIPTION_BYTES)
+        require(isValidDiagnosticDescription(description))
         val capability = XiaomiCapabilityStore.read(context)
         val document = CustomizationRepository.loadDocument(context)
         val renderPreferences = AodRenderPreferences.read(context)

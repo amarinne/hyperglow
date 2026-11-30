@@ -13,6 +13,8 @@ import java.security.SecureRandom
 
 internal object DiagnosticLimits {
     const val DESCRIPTION_BYTES = 4_000
+    const val MIN_DESCRIPTION_CHARS = 10
+    const val MIN_CJK_DESCRIPTION_CHARS = 4
     const val CLIENT_BODY_BYTES = 384 * 1024
     const val LOGCAT_BYTES = 160 * 1024
     const val CRASH_BYTES = 64 * 1024
@@ -30,6 +32,55 @@ internal object DiagnosticLimits {
      */
     const val ROOT_PROBE_TIMEOUT_MS = 15_000L
 }
+
+internal enum class DiagnosticDescriptionIssue {
+    VALID,
+    TOO_SHORT,
+    CONTAINS_SECRET,
+    TOO_LONG
+}
+
+private val DIAGNOSTIC_SECRET_PATTERNS = listOf(
+    Regex("""\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}\b"""),
+    Regex("""\bgh[pousr]_[A-Za-z0-9]{20,}\b"""),
+    Regex("""\bgithub_pat_[A-Za-z0-9_]{20,}\b"""),
+    Regex("""\bAIza[0-9A-Za-z_-]{30,}\b"""),
+    Regex("""\bxox[baprs]-[A-Za-z0-9-]{16,}\b"""),
+    Regex("""(?i)\bBearer\s+[A-Za-z0-9._-]{20,}\b"""),
+    Regex("""(?i)\b(?:api[_-]?key|access[_-]?token|secret[_-]?key|authorization)\s*[:=]\s*['"]?[A-Za-z0-9._-]{16,}['"]?""")
+)
+
+private fun isCjkCodePoint(ch: Char): Boolean {
+    val code = ch.code
+    return code in 0x3040..0x30FF ||
+        code in 0x3400..0x4DBF ||
+        code in 0x4E00..0x9FFF ||
+        code in 0xAC00..0xD7AF
+}
+
+internal fun validateDiagnosticDescription(value: String): DiagnosticDescriptionIssue {
+    if (value.utf8Size() > DiagnosticLimits.DESCRIPTION_BYTES) {
+        return DiagnosticDescriptionIssue.TOO_LONG
+    }
+    if (DIAGNOSTIC_SECRET_PATTERNS.any { it.containsMatchIn(value) }) {
+        return DiagnosticDescriptionIssue.CONTAINS_SECRET
+    }
+    val compact = value.filterNot(Char::isWhitespace)
+    if (compact.isEmpty()) return DiagnosticDescriptionIssue.TOO_SHORT
+    if (compact.count(::isCjkCodePoint) >= DiagnosticLimits.MIN_CJK_DESCRIPTION_CHARS) {
+        return DiagnosticDescriptionIssue.VALID
+    }
+    if (compact.length < DiagnosticLimits.MIN_DESCRIPTION_CHARS) {
+        return DiagnosticDescriptionIssue.TOO_SHORT
+    }
+    if (compact.lowercase().toSet().size < 3) {
+        return DiagnosticDescriptionIssue.TOO_SHORT
+    }
+    return DiagnosticDescriptionIssue.VALID
+}
+
+internal fun isValidDiagnosticDescription(value: String): Boolean =
+    validateDiagnosticDescription(value) == DiagnosticDescriptionIssue.VALID
 
 @Serializable
 internal data class DiagnosticMediaEvidence(
@@ -202,8 +253,7 @@ internal object DiagnosticReportCodec {
             report.productReportVersion != 2 || !isValidDiagnosticReportId(report.reportId) ||
             HyperGlowReportCategory.fromWireValue(report.category) == null ||
             report.createdAtUtc.length !in 1..64 ||
-            report.description.isBlank() ||
-            report.description.utf8Size() > DiagnosticLimits.DESCRIPTION_BYTES ||
+            !isValidDiagnosticDescription(report.description) ||
             report.commonMetadata.xiaomiOsProperties.size > 16 ||
             report.commonMetadata.locales.size > 8 ||
             report.commonMetadata.packageVersions.size > 8 ||

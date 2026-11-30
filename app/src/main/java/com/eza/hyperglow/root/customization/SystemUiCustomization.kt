@@ -13,8 +13,8 @@ import com.eza.hyperglow.customization.MAX_AOD_BRIGHTNESS
 import com.eza.hyperglow.customization.MIN_AOD_BRIGHTNESS
 import com.eza.hyperglow.customization.normalizeLyricLineLimit
 import com.eza.hyperglow.customization.normalizeSongInfoArtistSizePercent
-import com.eza.hyperglow.aod.normalizePauseLingerMs
-import com.eza.hyperglow.root.projection.LyricSurfaceKind
+import com.eza.hyperglow.customization.normalizePauseLingerMs
+import com.eza.hyperglow.root.surface.LyricSurfaceKind
 import com.eza.hyperglow.root.surface.SurfacePolicyResolver
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString

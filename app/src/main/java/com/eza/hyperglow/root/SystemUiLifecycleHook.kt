@@ -3,9 +3,11 @@ package com.eza.hyperglow.root
 import android.app.Application
 import android.os.Handler
 import android.os.Looper
-import com.eza.hyperglow.root.aod.AodPowerCoordinator
-import com.eza.hyperglow.root.aod.AodWakeBroker
-import com.eza.hyperglow.root.capability.XiaomiCapabilityResolver
+import com.eza.hyperglow.root.platform.HostCapabilityRegistry
+import com.eza.hyperglow.root.platform.HookLogger
+import com.eza.hyperglow.root.platform.HookRegistry
+import com.eza.hyperglow.root.platform.SystemUiOemHost
+import com.eza.hyperglow.root.platform.loaderTag
 import com.eza.hyperglow.root.projection.SystemUiLyricProjectionRuntime
 import com.eza.hyperglow.root.symbols.SymbolRequest
 import com.eza.hyperglow.root.symbols.SymbolResolver
@@ -18,21 +20,24 @@ internal object SystemUiLifecycleHook {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val loggedMissingSeams = Collections.synchronizedSet(mutableSetOf<String>())
 
+    @Volatile
+    private var registeredHosts: List<SystemUiOemHost> = emptyList()
+
     /**
-     * Two independent installs on purpose. They used to share one `try` block whose first failure
-     * rethrew, so a build that renamed the application class silently lost the user-tracker hook as
-     * well — and the application seam is the one that boots the projection runtime on a cold
-     * SystemUI start.
+     * Two independent installs on purpose: if an application class renames, the user-tracker hook
+     * still installs independently.
      */
-    fun install(module: XposedModule, classLoader: ClassLoader) {
+    fun install(
+        module: XposedModule,
+        classLoader: ClassLoader,
+        oemHosts: List<SystemUiOemHost> = HookEntry.OEM_HOSTS
+    ) {
+        registeredHosts = oemHosts
         installApplicationHook(module, classLoader)
         installUserTrackerHook(module, classLoader)
     }
 
     private fun installApplicationHook(module: XposedModule, classLoader: ClassLoader) {
-        // A usable pair, not a class name: the hook needs the class that declares onCreate. A build
-        // that keeps a known class but moves the member elsewhere must not stop the install, so a
-        // pair that does not resolve falls through to the next candidate and then to the factory.
         for (candidate in APPLICATION_CLASS_CANDIDATES) {
             val applicationClass = SymbolResolver.resolveClass(classLoader, FEATURE_ID, candidate)
                 ?: continue
@@ -59,12 +64,6 @@ internal object SystemUiLifecycleHook {
         installApplicationFactoryDiscovery(module, classLoader)
     }
 
-    /**
-     * Last resort when no known application class name resolves: the component factory instantiates
-     * the application before `onCreate` runs, so the class it returns can still be hooked in time.
-     * The returned object is not used for bootstrapping itself; the factory runs before the context
-     * is attached and before any system service is reachable.
-     */
     private fun installApplicationFactoryDiscovery(module: XposedModule, classLoader: ClassLoader) {
         val instantiate = SymbolResolver.resolveMethod(
             classLoader,
@@ -77,7 +76,10 @@ internal object SystemUiLifecycleHook {
             )
         )
         if (instantiate == null) {
-            missingSeam(classLoader, "application-class candidates=${APPLICATION_CLASS_CANDIDATES.joinToString(",")}")
+            missingSeam(
+                classLoader,
+                "application-class candidates=${APPLICATION_CLASS_CANDIDATES.joinToString(",")}"
+            )
             return
         }
         runCatching {
@@ -98,15 +100,15 @@ internal object SystemUiLifecycleHook {
             return
         }
         runCatching { HookRegistry.hook(module, FEATURE_ID, setUserId, UserChangedHooker) }
-            .onSuccess { HookLogger.bootstrap(TAG, "systemui_user_tracker_hook_installed loader=${loaderTag(classLoader)}") }
+            .onSuccess {
+                HookLogger.bootstrap(
+                    TAG,
+                    "systemui_user_tracker_hook_installed loader=${loaderTag(classLoader)}"
+                )
+            }
             .onFailure { HookLogger.w(TAG, "systemui_user_tracker_hook_failed", it) }
     }
 
-    /**
-     * A seam that does not resolve used to be a silent absence: the only trace was a downstream
-     * "hooks unavailable" line that did not name the missing member. Name it once per loader so a
-     * field log says which build shape changed.
-     */
     private fun missingSeam(classLoader: ClassLoader?, seam: String) {
         val tag = classLoader?.let { loaderTag(it) } ?: "unknown"
         if (!loggedMissingSeams.add("$seam@$tag")) return
@@ -114,14 +116,15 @@ internal object SystemUiLifecycleHook {
     }
 
     /** Re-runs the application-create bootstrap for a re-derived host, e.g. after hot reload. */
-    fun bootstrap(application: Application) {
-        XiaomiCapabilityResolver.observeContext(application)
+    fun bootstrap(
+        application: Application,
+        oemHosts: List<SystemUiOemHost> = registeredHosts.ifEmpty { HookEntry.OEM_HOSTS }
+    ) {
+        HostCapabilityRegistry.observeContext(application)
         SymbolResolver.observeContext(application)
-        AodWakeBroker.observeContext(application)
         SystemUiLyricProjectionRuntime.projection.bootstrap(application)
         HookLogger.bootstrap(TAG, "systemui_projection_bootstrapped")
-        SystemUiLyricProjectionRuntime.projection.attach(AodPowerCoordinator, application)
-        HookLogger.bootstrap(TAG, "systemui_power_subscriber_attached")
+        oemHosts.forEach { host -> host.onSystemUiBootstrap(application) }
     }
 
     private object ApplicationCreateHooker : Hooker {
@@ -169,10 +172,6 @@ internal object SystemUiLifecycleHook {
         }
     }
 
-    /**
-     * Both application classes are verified: `SystemUIApplication` up to HyperOS 3 / Android 16,
-     * `SystemUIApplicationImpl` on HyperOS 4 / Android 17, named by that build's manifest.
-     */
     private val APPLICATION_CLASS_CANDIDATES = listOf(
         "com.android.systemui.SystemUIApplication",
         "com.android.systemui.application.impl.SystemUIApplicationImpl"

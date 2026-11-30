@@ -2,25 +2,18 @@ package com.eza.hyperglow.root
 
 import android.app.Application
 import com.eza.hyperglow.BuildConfig
-import com.eza.hyperglow.root.aod.AodBrightnessController
-import com.eza.hyperglow.root.aod.AodBrightnessHook
-import com.eza.hyperglow.root.aod.AodDisplayStateHook
-import com.eza.hyperglow.root.aod.AodLifetimeController
-import com.eza.hyperglow.root.aod.AodLifetimeHook
-import com.eza.hyperglow.root.aod.AodOrientationMonitor
-import com.eza.hyperglow.root.aod.AodPositionHook
-import com.eza.hyperglow.root.aod.AodSurfaceHook
-import com.eza.hyperglow.root.aod.AodWakeBroker
-import com.eza.hyperglow.root.capability.XiaomiCapabilityResolver
 import com.eza.hyperglow.root.capability.missingProbeNames
-import com.eza.hyperglow.root.lockscreen.LockscreenSurfaceHook
-import com.eza.hyperglow.root.lockscreen.LockscreenEditorGestureHook
-import com.eza.hyperglow.root.lockscreen.RaiseToAodHook
+import com.eza.hyperglow.root.platform.HostCapabilityRegistry
+import com.eza.hyperglow.root.platform.HookLogger
+import com.eza.hyperglow.root.platform.HookRegistry
+import com.eza.hyperglow.root.platform.SystemUiOemHost
 import com.eza.hyperglow.root.projection.SystemUiLyricProjectionRuntime
+import com.eza.hyperglow.root.render.AodOrientationMonitor
+import com.eza.hyperglow.root.samsung.SamsungHostModule
+import com.eza.hyperglow.root.symbols.DexKitRuntime
 import com.eza.hyperglow.root.symbols.SymbolResolver
 import com.eza.hyperglow.root.symbols.SymbolSourceLog
-import com.eza.hyperglow.root.transition.LinkageTransitionHook
-import com.eza.hyperglow.root.transition.SystemUiClockMorphHook
+import com.eza.hyperglow.root.xiaomi.XiaomiHostModule
 import io.github.libxposed.api.XposedInterface.Chain
 import io.github.libxposed.api.XposedInterface.Hooker
 import io.github.libxposed.api.XposedModule
@@ -52,30 +45,30 @@ class HookEntry : XposedModule() {
         }
 
         SymbolResolver.install(this)
-        XiaomiCapabilityResolver.observeDefaultLoader(param.defaultClassLoader)
-        XiaomiCapabilityResolver.observeAodLoader(param.defaultClassLoader)
-        reportDefaultLoaderProbes()
-        installDefaultLoaderHooks(this, param.defaultClassLoader)
-        installAodHooks(this, param.defaultClassLoader)
+        OEM_HOSTS.forEach(SystemUiOemHost::registerPlatformSeams)
+        SymbolResolver.observeApplicationInfo(param.applicationInfo)
+        SymbolResolver.withBridgeScope {
+            HostCapabilityRegistry.observeDefaultLoader(param.defaultClassLoader)
+            HostCapabilityRegistry.observeDynamicLoader(param.defaultClassLoader)
+            reportDefaultLoaderProbes()
+            installDefaultLoaderHooks(this, param.defaultClassLoader)
+            installDynamicLoaderHooks(this, param.defaultClassLoader)
+        }
         installClassLoaderHook(this)
         HookLogger.bootstrap(TAG, "symbol_resolution ${SymbolResolver.statsLine()} ${SymbolSourceLog.summary()}")
     }
 
     /**
-     * Rejects reload while a lyric session owns AOD lifetime/power; otherwise retires
+     * Rejects reload while any OEM host owns active AOD lifetime/power; otherwise retires
      * this generation's hooks and pending callbacks so the new generation starts clean.
-     * Only primitives cross the reload boundary via [HotReloadingParam.setSavedInstanceState].
      */
     override fun onHotReloading(param: HotReloadingParam): Boolean {
-        if (AodLifetimeController.isLyricActive()) {
+        if (OEM_HOSTS.any { !it.canHotReload() }) {
             HookLogger.w(TAG, "Hot reload rejected: lyric session active")
             return false
         }
-        AodLifetimeController.cancelPendingForReload()
-        AodBrightnessController.cancelPendingForReload()
+        OEM_HOSTS.forEach(SystemUiOemHost::prepareHotReload)
         AodOrientationMonitor.stop()
-        // The previous generation's hooks own these cached members; drop them so a retired
-        // loader cannot survive through captured Method/Field references.
         val retired = HookRegistry.retireGeneration()
         SymbolResolver.clearCaches()
         param.setSavedInstanceState(BuildConfig.VERSION_CODE)
@@ -86,11 +79,6 @@ class HookEntry : XposedModule() {
         return true
     }
 
-    /**
-     * Package callbacks are not replayed after reload, so the new generation unhooks
-     * previous handles and reinstalls from the live host application. A SystemUI
-     * restart remains the supported path until manual reload passes repeatedly.
-     */
     override fun onHotReloaded(param: HotReloadedParam) {
         super.onHotReloaded(param)
         HookLogger.module = this
@@ -107,14 +95,17 @@ class HookEntry : XposedModule() {
         }
         val classLoader = application.classLoader
         SymbolResolver.install(this)
+        OEM_HOSTS.forEach(SystemUiOemHost::registerPlatformSeams)
         SymbolResolver.observeContext(application)
-        XiaomiCapabilityResolver.observeDefaultLoader(classLoader)
-        XiaomiCapabilityResolver.observeAodLoader(classLoader)
-        reportDefaultLoaderProbes()
-        installDefaultLoaderHooks(this, classLoader)
-        installAodHooks(this, classLoader)
+        SymbolResolver.withBridgeScope {
+            HostCapabilityRegistry.observeDefaultLoader(classLoader)
+            HostCapabilityRegistry.observeDynamicLoader(classLoader)
+            reportDefaultLoaderProbes()
+            installDefaultLoaderHooks(this, classLoader)
+            installDynamicLoaderHooks(this, classLoader)
+        }
         installClassLoaderHook(this)
-        SystemUiLifecycleHook.bootstrap(application)
+        SystemUiLifecycleHook.bootstrap(application, OEM_HOSTS)
         HookLogger.bootstrap(
             TAG,
             "hot_reloaded unhooked=$unhooked active=${HookRegistry.activeCount()} " +
@@ -124,10 +115,8 @@ class HookEntry : XposedModule() {
     }
 
     private fun reportDefaultLoaderProbes() {
-        val capabilityReport = XiaomiCapabilityResolver.snapshot()
+        val capabilityReport = HostCapabilityRegistry.snapshot()
         val presentProbes = capabilityReport.rawProbes.values.count { it }
-        // Default-loader probes only. The AOD dex is not loaded yet, so this is an early lower
-        // bound, not the effective profile; `capability_report_sent` carries the settled counts.
         HookLogger.bootstrap(
             TAG,
             "systemui_capability_probes_default_loader probes=$presentProbes/" +
@@ -141,9 +130,12 @@ class HookEntry : XposedModule() {
         override fun intercept(chain: Chain): Any? {
             val result = chain.proceed()
             val loader = chain.thisObject as? ClassLoader ?: return result
-            XiaomiCapabilityResolver.observeAodLoader(loader)
-            SystemUiLyricProjectionRuntime.projection.reportCapabilities()
-            installAodHooks(module, loader)
+            if (DexKitRuntime.isFrameworkOnlyLoader(loader)) return result
+            SymbolResolver.withBridgeScope {
+                HostCapabilityRegistry.observeDynamicLoader(loader)
+                SystemUiLyricProjectionRuntime.projection.reportCapabilities()
+                installDynamicLoaderHooks(module, loader)
+            }
             return result
         }
     }
@@ -155,6 +147,11 @@ class HookEntry : XposedModule() {
         private const val LIBXPOSED_TARGET_API = 102
         private const val CLASS_LOADER_FEATURE_ID = "classloader"
 
+        internal val OEM_HOSTS: List<SystemUiOemHost> = listOf(
+            XiaomiHostModule,
+            SamsungHostModule
+        )
+
         private fun processClass(processName: String): String = when {
             processName.isBlank() -> "unknown"
             processName.contains(':') -> "secondary"
@@ -164,68 +161,15 @@ class HookEntry : XposedModule() {
 
         private fun installDefaultLoaderHooks(module: XposedModule, classLoader: ClassLoader) {
             try {
-                SystemUiLifecycleHook.install(module, classLoader)
+                SystemUiLifecycleHook.install(module, classLoader, OEM_HOSTS)
             } catch (error: Exception) {
                 HookLogger.w(TAG, "SystemUI lifecycle hooks unavailable", error)
             }
-            try {
-                LockscreenSurfaceHook.install(module, classLoader)
-            } catch (error: Exception) {
-                HookLogger.w(TAG, "Lockscreen hooks unavailable", error)
-            }
-            try {
-                LinkageTransitionHook.install(module, classLoader)
-            } catch (error: Exception) {
-                HookLogger.w(TAG, "Linkage hook unavailable", error)
-            }
-            try {
-                SystemUiClockMorphHook.install(module, classLoader)
-            } catch (error: Exception) {
-                HookLogger.w(TAG, "SystemUI clock morph geometry hook unavailable", error)
-            }
-            try {
-                RaiseToAodHook.install(module, classLoader)
-            } catch (error: Exception) {
-                HookLogger.w(TAG, "Raise-to-AOD hook unavailable", error)
-            }
-            try {
-                LockscreenEditorGestureHook.install(module, classLoader)
-            } catch (error: Exception) {
-                HookLogger.w(TAG, "Lockscreen editor gesture hook unavailable", error)
-            }
+            OEM_HOSTS.forEach { host -> host.installDefaultLoaderHooks(module, classLoader) }
         }
 
-        private fun installAodHooks(module: XposedModule, classLoader: ClassLoader) {
-            try {
-                AodSurfaceHook.install(module, classLoader)
-            } catch (error: Exception) {
-                HookLogger.w(TAG, "AOD hook unavailable", error)
-            }
-            try {
-                AodLifetimeHook.install(module, classLoader)
-            } catch (error: Exception) {
-                HookLogger.w(TAG, "AOD lifetime hook unavailable", error)
-            }
-            try {
-                AodBrightnessHook.install(module, classLoader)
-            } catch (error: Exception) {
-                HookLogger.w(TAG, "AOD brightness hook unavailable", error)
-            }
-            try {
-                AodPositionHook.install(module, classLoader)
-            } catch (error: Exception) {
-                HookLogger.w(TAG, "AOD position hook unavailable", error)
-            }
-            try {
-                AodDisplayStateHook.install(module, classLoader)
-            } catch (error: Exception) {
-                HookLogger.w(TAG, "AOD display-state hook unavailable", error)
-            }
-            try {
-                AodWakeBroker.install(module, classLoader)
-            } catch (error: Exception) {
-                HookLogger.w(TAG, "AOD wake broker unavailable", error)
-            }
+        private fun installDynamicLoaderHooks(module: XposedModule, classLoader: ClassLoader) {
+            OEM_HOSTS.forEach { host -> host.installDynamicLoaderHooks(module, classLoader) }
         }
 
         private fun installClassLoaderHook(module: XposedModule) {
@@ -236,8 +180,6 @@ class HookEntry : XposedModule() {
                         module,
                         CLASS_LOADER_FEATURE_ID,
                         constructor,
-                        // Captured per install so a reloaded generation never reuses
-                        // the previous generation's module reference.
                         ClassLoaderHooker(module)
                     )
                 }

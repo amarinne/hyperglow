@@ -4,8 +4,13 @@ import android.app.Application
 import android.content.Intent
 import com.eza.hyperglow.aod.AodLyricBridgeService
 import com.eza.hyperglow.aod.AodProjectionEngine
+import com.eza.hyperglow.bridge.SpotifyBridgeAccess
 import com.eza.hyperglow.diagnostics.DiagnosticCaptureManager
 import com.eza.hyperglow.diagnostics.DiagnosticDraftStore
+import com.eza.hyperglow.logging.AppLog
+import com.eza.hyperglow.logging.DiagnosticLoggingPreferences
+import com.eza.hyperglow.logging.DiagnosticLoggingRuntime
+import com.eza.hyperglow.logging.DiagnosticTraceFile
 
 class HyperGlowApplication : Application() {
     override fun onCreate() {
@@ -20,6 +25,8 @@ class HyperGlowApplication : Application() {
             "Diagnostics",
             "trace ready versionCode=${BuildConfig.VERSION_CODE} pid=${android.os.Process.myPid()}"
         )
+        SpotifyBridgeAccess.registerPackageReceiver(this)
+        SpotifyBridgeAccess.grant(this, reason = "app_create")
         AodProjectionEngine.start(this)
         // Promote the bridge service to a foreground service: SystemUI only ever binds it, and a
         // bind neither triggers onStartCommand nor promotes the process against OEM background

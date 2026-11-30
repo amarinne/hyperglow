@@ -1,6 +1,7 @@
 package com.eza.hyperglow.aod
 
 import com.eza.hyperglow.bridge.SpicyBridgeState
+import com.eza.hyperglow.bridge.SpicyBridgeStore
 import com.eza.hyperglow.bridge.SpicyBridgeDocument
 import com.eza.hyperglow.bridge.SpicyBridgeRow
 import org.junit.Assert.assertEquals
@@ -8,8 +9,156 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class AodProjectionLifecycleTest {
+    @Test
+    fun supersededSameSessionSampleKeepsTheTickerButCannotPublishOldContent() {
+        val sample = state()
+        val current = sample.copy(sequence = 2L, receivedAtElapsedMs = 20L)
+        val guard = ProjectionPublicationGuard()
+        val token = requireNotNull(guard.begin(sample))
+
+        assertTrue(shouldSkipSupersededProjectionSample(sample, current, 20L))
+        assertTrue(isFreshProjectionSession(current, token.session, 20L))
+        assertNotNull(guard.current(current))
+        assertFalse(guard.canPublish(token, sample, current, null, null))
+        assertTrue(guard.canPublish(token, current, current, null, null))
+    }
+
+    @Test
+    fun supersededPauseAndResumeEdgesDeferToTheCurrentSameSessionSample() {
+        val playing = state()
+        val paused = playing.copy(sequence = 2L, playing = false)
+        assertTrue(shouldSkipSupersededProjectionSample(playing, paused, 20L))
+        assertTrue(shouldSkipSupersededProjectionSample(paused, playing, 20L))
+        assertFalse(shouldSkipSupersededProjectionSample(paused, paused, 20L))
+    }
+
+    @Test
+    fun changedOrMissingSessionsCannotSoftSkipOrContinueTheTicker() {
+        val sample = state()
+        val session = ProjectionSessionIdentity.from(sample)
+        val replacements = listOf(
+            null,
+            sample.copy(producerId = "other"),
+            sample.copy(generation = sample.generation + 1),
+            sample.copy(trackUri = "spotify:track:other")
+        )
+        for (current in replacements) {
+            assertFalse(shouldSkipSupersededProjectionSample(sample, current, 20L))
+            assertFalse(isFreshProjectionSession(current, session, 20L))
+        }
+    }
+
+    @Test
+    fun expiredSameSessionSamplesCannotSoftSkipOrContinueTheTicker() {
+        val sample = state()
+        val current = sample.copy(sequence = 2L)
+        val boundary = current.receivedAtElapsedMs + SpicyBridgeStore.STALE_AFTER_MS
+        val session = ProjectionSessionIdentity.from(sample)
+
+        assertTrue(shouldSkipSupersededProjectionSample(sample, current, boundary))
+        assertTrue(isFreshProjectionSession(current, session, boundary))
+        assertFalse(shouldSkipSupersededProjectionSample(sample, current, boundary + 1L))
+        assertFalse(isFreshProjectionSession(current, session, boundary + 1L))
+        assertFalse(shouldSkipSupersededProjectionSample(current, current, boundary))
+    }
+
+    @Test
+    fun releaseBetweenValidationAndCommitWinsOverTheVisiblePublication() {
+        val guard = ProjectionPublicationGuard()
+        val state = state()
+        val token = requireNotNull(guard.begin(state))
+        val validated = CountDownLatch(1)
+        val commit = CountDownLatch(1)
+        val releasing = CountDownLatch(1)
+        val released = CountDownLatch(1)
+        val publication = AtomicReference("initial")
+        val failure = AtomicReference<Throwable?>()
+        val publisher = Thread {
+            try {
+                guard.publishIfCurrent(
+                    validate = {
+                        guard.canPublish(token, state, state, null, null).also {
+                            assertTrue(it)
+                            validated.countDown()
+                        }
+                    },
+                    publish = {
+                        assertTrue(commit.await(5, TimeUnit.SECONDS))
+                        publication.set("visible")
+                    }
+                )
+            } catch (error: Throwable) {
+                failure.set(error)
+            }
+        }
+        val release = Thread {
+            try {
+                releasing.countDown()
+                guard.invalidate()
+                publication.set("hidden")
+            } catch (error: Throwable) {
+                failure.set(error)
+            } finally {
+                released.countDown()
+            }
+        }
+        publisher.start()
+        try {
+            assertTrue(validated.await(5, TimeUnit.SECONDS))
+            release.start()
+            assertTrue(releasing.await(5, TimeUnit.SECONDS))
+            // Resume only after release has finished or is blocked by the in-progress commit.
+            // This forces the old check/commit gap without relying on a scheduling delay.
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (released.count != 0L && release.state != Thread.State.BLOCKED) {
+                assertTrue("Release must reach invalidation", System.nanoTime() < deadline)
+                Thread.yield()
+            }
+        } finally {
+            commit.countDown()
+            publisher.join(5_000)
+            if (release.state != Thread.State.NEW) release.join(5_000)
+        }
+        assertFalse(publisher.isAlive)
+        assertFalse(release.isAlive)
+        failure.get()?.let { throw AssertionError("Publication worker failed", it) }
+        assertEquals("hidden", publication.get())
+    }
+
+    @Test
+    fun releaseAfterPreliminaryValidationRejectsThePendingCommit() {
+        val guard = ProjectionPublicationGuard()
+        val state = state()
+        val token = requireNotNull(guard.begin(state))
+        assertTrue(guard.canPublish(token, state, state, null, null))
+        guard.invalidate()
+        var published = false
+
+        assertFalse(guard.publishIfCurrent(
+            validate = { guard.canPublish(token, state, state, null, null) },
+            publish = { published = true }
+        ))
+        assertFalse(published)
+    }
+
+    @Test
+    fun currentPublicationCommitsNormally() {
+        val guard = ProjectionPublicationGuard()
+        val state = state()
+        val token = requireNotNull(guard.begin(state))
+        var published = false
+        assertTrue(guard.publishIfCurrent(
+            validate = { guard.canPublish(token, state, state, null, null) },
+            publish = { published = true }
+        ))
+        assertTrue(published)
+    }
+
     @Test
     fun pauseConfirmationCoversTrackChangeGap() {
         assertEquals(5_000L, AodProjectionEngine.pauseConfirmWindowMs())

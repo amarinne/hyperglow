@@ -17,18 +17,26 @@ correctness, lifecycle safety, trust boundaries, power, readability, or maintain
 
 | Package | Ownership |
 |---|---|
+| `logging` | Zero-dependency logging contract and trace gate shared by app and SystemUI processes. |
+| `customization` | Zero-dependency versioned declarative models, migration, normalization, compilation, and editor state. |
 | `bridge` | Spotify/Spicy producer endpoints, caller validation, transport ordering, document decoding, and app-process bridge stores. |
-| `aod` | App-process playback projection, render preferences, SystemUI callback service, state/configuration publication, demo control, and persisted Xiaomi capability reporting. |
-| `customization` | Versioned declarative models, migration, normalization, compilation, persistence, and editor state. |
+| `producer` | Producer setup and package-visibility access helpers for Spotify/Spicy EX. |
+| `aod` | App-process playback projection, render preferences, customization persistence (`CustomizationRepository`), SystemUI callback service, state/configuration publication, demo control, and persisted capability reporting. |
+| `diagnostics` | Guided-capture metadata collection, redaction, root setup probe, and user-triggered upload helpers. |
+| `update` | App-process update checking and release-metadata parsing. |
 | `ui` | Activity, Compose settings/editor, preview orchestration, import/export UI, and user-triggered diagnostics. It does not own wire validation or SystemUI lifecycle policy. |
-| `root` | Code loaded into SystemUI or deliberately shared with the app preview. Runtime hooks, projection, surface controllers, placement, transitions, and renderers live here. |
-| `root.aod` | AOD hook, overlay surface, renderer, lifetime guard, position updates, and stock-widget coordination. |
-| `root.lockscreen` | Visual-only lockscreen host, geometry, notification collision, and lockscreen-only widgets. |
-| `root.projection` | One SystemUI Binder client/session, immutable lyric snapshot, replay, freshness, user isolation, and subscriber fan-out. |
+| `root` | Composition root (`HookEntry`, `SystemUiLifecycleHook`) composing registered OEM hosts behind `SystemUiOemHost`. Zero incoming dependencies. |
+| `root.utils` | Zero-dependency SystemUI runtime utilities. |
+| `root.capability` | Zero-dependency capability models, symbol-probe enums, resolution rules, and wire-compatible bundle codec. |
+| `root.platform` | Hook logger/registry, hierarchy reflection helpers, `HostCapabilityRegistry`, and the `SystemUiOemHost` lifecycle contract. |
+| `root.symbols` | OEM-neutral reflection + DexKit resolver, disk cache, `SymbolFallbackFilter`, generic `InterfaceMethodQuery`, and probe helpers. |
 | `root.surface` | Pure surface environment, placement, collision, and surface policy decisions. |
-| `root.transition` | Linkage direction hooks, transition state/tokens, geometry conversion, freeze, reversal, timeout, and cleanup. |
-| `root.capability` | Exact-version and exact-symbol capability resolution. |
 | `root.customization` | SystemUI wire extraction and second-stage defensive configuration validation. |
+| `root.projection` | One SystemUI Binder client/session, immutable lyric snapshot, replay, freshness, user isolation, power-session deadline policy, and subscriber fan-out. |
+| `root.render` | Host-neutral `AodLyricCanvasView`, immutable canvas models, line layout engine, mapper, orientation monitor, spicy demo view, and pluggable `CanvasCadenceDriver` contract. |
+| `root.aod` | Host-neutral `AodSurfaceController`, `AodHostAdapter` contract, `SystemDrawWakeLease`, geometry/bounds helpers, and AOD retention policy. Contains no OEM imports. |
+| `root.xiaomi.*` | Xiaomi HyperOS/MIUI host composition (`root.xiaomi`), models/cadence (`model`), brightness/lifetime/wake (`power`), linkage/clock-morph (`transition`), AOD hooks/adapter (`aod`), and lockscreen host/geometry/gestures (`lockscreen`). Zero Samsung imports. |
+| `root.samsung` | Self-contained Samsung One UI AOD host composition, `DozeService`/`PluginAOD` hook, `SamsungAodHostAdapter`, plugin geometry/suppression, draw-wake lease wrapper, and 30 Hz ALPM cadence. Zero Xiaomi imports. |
 
 Rules:
 
