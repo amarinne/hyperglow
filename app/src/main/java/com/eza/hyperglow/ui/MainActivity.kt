@@ -3,12 +3,17 @@ package com.eza.hyperglow.ui
 import android.Manifest
 import android.content.Intent
 import android.app.LocaleManager
+import android.content.Context
 import android.content.res.Configuration
+import android.database.ContentObserver
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
 import android.os.LocaleList
+import android.os.Looper
+import android.provider.Settings
 import android.widget.Toast
 import androidx.annotation.StringRes
 import androidx.activity.ComponentActivity
@@ -67,8 +72,11 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.eza.hyperglow.BuildConfig
 import com.eza.hyperglow.R
 import com.eza.hyperglow.logging.AppLog
@@ -85,13 +93,18 @@ import com.eza.hyperglow.aod.AOD_ROTATION_MODE_LANDSCAPE_REVERSE
 import com.eza.hyperglow.aod.AOD_ROTATION_MODE_PORTRAIT
 import com.eza.hyperglow.aod.AodLyricBridgeService
 import com.eza.hyperglow.aod.AodRenderPreferences
+import com.eza.hyperglow.aod.NO_LYRICS_BEHAVIOR_KEEP
+import com.eza.hyperglow.aod.NO_LYRICS_BEHAVIOR_MUSIC_INFO
+import com.eza.hyperglow.aod.NO_LYRICS_BEHAVIOR_RESTORE_DEFAULT
 import com.eza.hyperglow.aod.XiaomiCapabilityStore
 import com.eza.hyperglow.aod.XiaomiRuntimeSupportState
 import com.eza.hyperglow.aod.normalizeAodCanvasAnchor
+import com.eza.hyperglow.aod.normalizeKeepAwakeDurationMs
 import com.eza.hyperglow.aod.normalizeAodCanvasPaddingPercent
 import com.eza.hyperglow.aod.normalizeAodLandscapeTextScale
 import com.eza.hyperglow.aod.normalizeAodRotationMode
 import com.eza.hyperglow.bridge.SpotifyBridgeAccess
+import com.eza.hyperglow.customization.AodBrightnessMode
 import com.eza.hyperglow.customization.CustomizationDocument
 import com.eza.hyperglow.customization.CustomizationEditorState
 import com.eza.hyperglow.aod.CustomizationRepository
@@ -208,6 +221,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        installLongScreenshotProxy()
     }
 
     override fun onStart() {
@@ -277,7 +291,12 @@ private fun SurfaceAppearanceSettings(session: SettingsSession, surface: String)
     if (!isAod || !renderConfig.suppressStockAodContent) {
     SettingsCard {
         AodChoiceRow(AodChoiceKind.POSITION, profile.anchor) {
-            choose(AodChoiceKind.POSITION, listOf("below_stock_clock", "screen_center", "screen_top_safe", "screen_bottom_safe", "custom_vertical_bias"), profile.anchor) { value -> update { it.copy(anchor = value) } }
+            val options = if (isAod) {
+                listOf("below_stock_clock", "screen_center", "screen_top_safe", "screen_bottom_safe", "custom_vertical_bias")
+            } else {
+                listOf("below_stock_clock", "above_media", "below_media", "screen_center", "screen_top_safe", "screen_bottom_safe", "custom_vertical_bias")
+            }
+            choose(AodChoiceKind.POSITION, options, profile.anchor) { value -> update { it.copy(anchor = value) } }
         }
         PercentSliderPreference(title = stringResource(R.string.choice_width), percent = (profile.widthFraction * 100).roundToInt(), range = 40..100, step = 1, onPercentChange = { value -> update { it.copy(widthFraction = value / 100f) } })
         if (profile.anchor == "custom_vertical_bias") {
@@ -475,7 +494,10 @@ private fun HomeScreen(
     var showBurnInPatternDialog by remember { mutableStateOf(false) }
     var showBurnInIntervalDialog by remember { mutableStateOf(false) }
     var showPauseLingerDialog by remember { mutableStateOf(false) }
+    var showNoLyricsDialog by remember { mutableStateOf(false) }
     var showKeepAwakeDurationDialog by remember { mutableStateOf(false) }
+    var showCustomKeepAwakeDialog by remember { mutableStateOf(false) }
+    var customKeepAwakeInput by remember { mutableStateOf("") }
     var showLanguageDialog by remember { mutableStateOf(false) }
     val selectedTab = SettingsTab.entries.firstOrNull { it.name == selectedTabName }
         ?: SettingsTab.OVERVIEW
@@ -524,10 +546,12 @@ private fun HomeScreen(
     val burnInIntervalMs = config.burnInIntervalMs
     val suppressStockAodContent = config.suppressStockAodContent
     val pauseLingerMs = config.pauseLingerMs
+    val noLyricsBehavior = config.noLyricsBehavior
     val hideLauncherIcon = config.hideLauncherIcon
     val hideFromRecents = config.hideFromRecents
     val supportState = capabilityReport.supportState()
-    val capabilityGates = resolveSurfaceCapabilityGates(capabilityReport)
+    val fullScreenAodActive = rememberFullScreenAodActive(context)
+    val capabilityGates = resolveSurfaceCapabilityGates(capabilityReport, fullScreenAodActive)
     val aodSupported = capabilityGates.aodSurface
     val lockscreenSupported = capabilityGates.lockscreenHost
     val runtimeProfileAvailable = supportState == XiaomiRuntimeSupportState.AVAILABLE ||
@@ -538,7 +562,8 @@ private fun HomeScreen(
     val raiseToAodSupported = capabilityGates.raiseToAod
     val lockscreenEditorGestureSupported = capabilityGates.lockscreenEditorGesture
     val aodLifetimeSupported = capabilityGates.aodLifetime
-    val aodBrightnessSupported = capabilityGates.aodBrightnessOverride
+    val aodBrightnessEnabled = capabilityGates.aodBrightness
+    val aodBrightnessBlockedByFullAod = capabilityGates.aodBrightnessBlockedByFullAod
 
     val configExportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -755,22 +780,35 @@ private fun HomeScreen(
                                     stringResource(R.string.setting_keep_aod_unsynced),
                                     enabled = aodLifetimeSupported && keepAwake
                                 )
-                                SwitchPreference(
-                                    config.aodBrightnessOverride,
-                                    { value -> session.updatePublishedConfig { it.copy(aodBrightnessOverride = value) } },
-                                    stringResource(R.string.setting_aod_brightness_override),
-                                    summary = if (aodBrightnessSupported) {
-                                        stringResource(R.string.summary_aod_brightness_override)
-                                    } else {
-                                        stringResource(R.string.summary_unavailable_systemui_profile)
-                                    },
-                                    enabled = aodBrightnessSupported
+                                val brightnessModes = listOf(
+                                    AodBrightnessMode.AUTO,
+                                    AodBrightnessMode.LOW,
+                                    AodBrightnessMode.HIGH
                                 )
-                                if (config.aodBrightnessOverride && aodBrightnessSupported) {
-                                    IntSliderPreference(title = stringResource(R.string.setting_aod_brightness_level),
-                                        value = config.aodBrightnessLevel, range = 10..255, step = 1,
-                                        onValueChange = { value -> session.updatePublishedConfig { it.copy(aodBrightnessLevel = value) } })
-                                }
+                                SegmentedPreference(
+                                    title = stringResource(R.string.setting_aod_brightness),
+                                    options = listOf(
+                                        stringResource(R.string.option_aod_brightness_auto),
+                                        stringResource(R.string.option_aod_brightness_low),
+                                        stringResource(R.string.option_aod_brightness_high)
+                                    ),
+                                    selectedIndex = brightnessModes.indexOf(config.aodBrightnessMode)
+                                        .coerceAtLeast(0),
+                                    onSelect = { index ->
+                                        val selected = brightnessModes[index]
+                                        session.updatePublishedConfig {
+                                            it.copy(aodBrightnessMode = selected)
+                                        }
+                                    },
+                                    summary = when {
+                                        aodBrightnessBlockedByFullAod ->
+                                            stringResource(R.string.summary_aod_brightness_full_aod)
+                                        !aodBrightnessEnabled ->
+                                            stringResource(R.string.summary_unavailable_systemui_profile)
+                                        else -> null
+                                    },
+                                    enabled = aodBrightnessEnabled
+                                )
                                 SwitchPreference(
                                     raiseToAod,
                                     { enabled ->
@@ -862,11 +900,26 @@ private fun HomeScreen(
                             enabled = runtimeProfileAvailable && (aodSupported || lockscreenSupported),
                             startAction = { Icon(LucideIcons.Pause, contentDescription = null) }
                         )
+                        ArrowPreference(
+                            title = stringResource(R.string.setting_no_lyrics_behavior),
+                            summary = noLyricsBehaviorLabel(context, noLyricsBehavior) + " · " + stringResource(R.string.summary_shared_surfaces),
+                            onClick = { showNoLyricsDialog = true },
+                            enabled = runtimeProfileAvailable && (aodSupported || lockscreenSupported)
+                        )
                     } }
                     item { SmallTitle(text = stringResource(R.string.section_system_integration)) }
                     item { SettingsCard {
                         SwitchPreference(hideLauncherIcon, { value -> session.updateConfig { it.copy(hideLauncherIcon = value) } }, stringResource(R.string.setting_hide_launcher_icon))
                         SwitchPreference(hideFromRecents, { value -> session.updateConfig { it.copy(hideFromRecents = value) } }, stringResource(R.string.setting_hide_from_recents))
+                        ArrowPreference(title = stringResource(R.string.action_open_root_manager), onClick = {
+                            if (!openRootManager(context)) {
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.toast_root_manager_not_found),
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        })
                         ArrowPreference(title = stringResource(R.string.action_export_config), onClick = { configExportLauncher.launch(CONFIG_BACKUP_FILE_NAME) })
                         ArrowPreference(title = stringResource(R.string.action_import_config), onClick = { configImportLauncher.launch(arrayOf("application/json")) })
                     } }
@@ -999,6 +1052,27 @@ private fun HomeScreen(
         }
     }
 
+    if (showNoLyricsDialog) {
+        WindowDialog(
+            title = stringResource(R.string.setting_no_lyrics_behavior),
+            show = true,
+            onDismissRequest = { showNoLyricsDialog = false }
+        ) {
+            Column {
+                NO_LYRICS_BEHAVIOR_OPTIONS.forEach { value ->
+                    RadioButtonPreference(
+                        noLyricsBehaviorLabel(context, value),
+                        noLyricsBehavior == value,
+                        {
+                            session.updateConfig { it.copy(noLyricsBehavior = value) }
+                            showNoLyricsDialog = false
+                        }
+                    )
+                }
+            }
+        }
+    }
+
     if (showKeepAwakeDurationDialog) {
         WindowDialog(
             title = stringResource(R.string.setting_keep_aod_active_for),
@@ -1016,6 +1090,79 @@ private fun HomeScreen(
                                 it.copy(keepAwakeDurationMs = value)
                             }
                             showKeepAwakeDurationDialog = false
+                        }
+                    )
+                }
+                val isCustomDuration = keepAwakeDurationMs > 0L && keepAwakeDurationMs !in KEEP_AWAKE_DURATIONS
+                RadioButtonPreference(
+                    title = if (isCustomDuration) {
+                        stringResource(R.string.option_custom) + " · " + keepAwakeDurationLabel(context, keepAwakeDurationMs)
+                    } else {
+                        stringResource(R.string.option_custom)
+                    },
+                    selected = isCustomDuration,
+                    onClick = {
+                        customKeepAwakeInput = if (keepAwakeDurationMs > 0L) {
+                            (keepAwakeDurationMs / 60_000L).toString()
+                        } else {
+                            ""
+                        }
+                        showKeepAwakeDurationDialog = false
+                        showCustomKeepAwakeDialog = true
+                    }
+                )
+            }
+        }
+    }
+
+    if (showCustomKeepAwakeDialog) {
+        val parsedMinutes = customKeepAwakeInput.trim().toLongOrNull()
+        val validMinutes = parsedMinutes != null && parsedMinutes in 1L..1_440L
+        WindowDialog(
+            title = stringResource(R.string.dialog_custom_keep_aod_title),
+            summary = stringResource(R.string.dialog_custom_keep_aod_summary),
+            show = true,
+            onDismissRequest = { showCustomKeepAwakeDialog = false }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                BasicTextField(
+                    value = customKeepAwakeInput,
+                    onValueChange = { raw ->
+                        customKeepAwakeInput = raw.filter(Char::isDigit).take(4)
+                    },
+                    singleLine = true,
+                    textStyle = androidx.compose.ui.text.TextStyle(
+                        color = MiuixTheme.colorScheme.onSurface,
+                        fontSize = 15.sp
+                    ),
+                    cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            MiuixTheme.colorScheme.secondaryContainer,
+                            RoundedCornerShape(10.dp)
+                        )
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                )
+                androidx.compose.foundation.layout.Row(modifier = Modifier.fillMaxWidth()) {
+                    TextButton(
+                        text = stringResource(R.string.action_cancel),
+                        modifier = Modifier.weight(1f),
+                        onClick = { showCustomKeepAwakeDialog = false }
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    TextButton(
+                        text = stringResource(R.string.action_apply),
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        enabled = validMinutes,
+                        onClick = {
+                            val minutes = parsedMinutes ?: return@TextButton
+                            val normalized = normalizeKeepAwakeDurationMs(minutes * 60_000L)
+                            session.updatePublishedConfig {
+                                it.copy(keepAwakeDurationMs = normalized)
+                            }
+                            showCustomKeepAwakeDialog = false
                         }
                     )
                 }
@@ -1218,16 +1365,43 @@ private fun pauseLingerLabel(context: android.content.Context, value: Long): Str
 
 
 private fun keepAwakeDurationLabel(context: android.content.Context, value: Long): String =
+    when (value) {
+        300_000L -> context.getString(R.string.duration_5_minutes)
+        600_000L -> context.getString(R.string.duration_10_minutes)
+        1_800_000L -> context.getString(R.string.duration_30_minutes)
+        3_600_000L -> context.getString(R.string.duration_1_hour)
+        7_200_000L -> context.getString(R.string.duration_2_hours)
+        else -> {
+            val normalized = normalizeKeepAwakeDurationMs(value)
+            if (normalized <= 0L) {
+                context.getString(R.string.duration_indefinitely)
+            } else {
+                val totalMinutes = (normalized / 60_000L).toInt()
+                val hours = totalMinutes / 60
+                val minutes = totalMinutes % 60
+                when {
+                    hours == 0 -> context.getString(R.string.duration_n_minutes, minutes)
+                    minutes == 0 -> context.getString(R.string.duration_n_hours, hours)
+                    else -> context.getString(R.string.duration_n_hours_m_minutes, hours, minutes)
+                }
+            }
+        }
+    }
+
+private fun noLyricsBehaviorLabel(context: android.content.Context, value: String): String =
     context.getString(
         when (value) {
-            300_000L -> R.string.duration_5_minutes
-            600_000L -> R.string.duration_10_minutes
-            1_800_000L -> R.string.duration_30_minutes
-            3_600_000L -> R.string.duration_1_hour
-            7_200_000L -> R.string.duration_2_hours
-            else -> R.string.duration_indefinitely
+            NO_LYRICS_BEHAVIOR_MUSIC_INFO -> R.string.option_no_lyrics_music_info
+            NO_LYRICS_BEHAVIOR_RESTORE_DEFAULT -> R.string.option_no_lyrics_restore_default
+            else -> R.string.option_no_lyrics_keep
         }
     )
+
+private val NO_LYRICS_BEHAVIOR_OPTIONS = listOf(
+    NO_LYRICS_BEHAVIOR_KEEP,
+    NO_LYRICS_BEHAVIOR_MUSIC_INFO,
+    NO_LYRICS_BEHAVIOR_RESTORE_DEFAULT
+)
 
 private val KEEP_AWAKE_DURATIONS = listOf(
     300_000L,
@@ -1247,4 +1421,38 @@ private fun showInvalidBackupToast(context: android.content.Context) {
         context.getString(R.string.toast_config_backup_invalid),
         Toast.LENGTH_LONG
     ).show()
+}
+
+private const val FULL_SCREEN_AOD_SETTING = "full_screen_aod_on"
+
+private fun readFullScreenAodActive(context: Context): Boolean = runCatching {
+    Settings.Secure.getInt(context.contentResolver, FULL_SCREEN_AOD_SETTING, 0) == 1
+}.getOrDefault(false)
+
+@Composable
+private fun rememberFullScreenAodActive(context: Context): Boolean {
+    var active by remember(context) { mutableStateOf(readFullScreenAodActive(context)) }
+    DisposableEffect(context) {
+        val resolver = context.contentResolver
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                active = readFullScreenAodActive(context)
+            }
+        }
+        val registered = runCatching {
+            resolver.registerContentObserver(
+                Settings.Secure.getUriFor(FULL_SCREEN_AOD_SETTING),
+                false,
+                observer
+            )
+            true
+        }.getOrDefault(false)
+        active = readFullScreenAodActive(context)
+        onDispose {
+            if (registered) {
+                runCatching { resolver.unregisterContentObserver(observer) }
+            }
+        }
+    }
+    return active
 }

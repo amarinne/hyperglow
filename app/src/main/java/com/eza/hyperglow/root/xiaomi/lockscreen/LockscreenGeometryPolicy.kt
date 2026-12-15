@@ -72,7 +72,9 @@ internal data class LockscreenNotificationGeometry(
 )
 
 internal const val TOP_MARGIN_DP = 16f
+internal const val MEDIA_CARD_GAP_DP = 12f
 internal const val NOTIFICATION_GAP_DP = 8f
+internal const val NATIVE_BLUR_RADIUS_DP = 28f
 internal const val NOTIFICATION_GEOMETRY_DEAD_BAND_DP = 8f
 internal const val BOTTOM_RESERVE_DP = 120f
 internal const val MIN_WIDTH_DP = 160f
@@ -122,7 +124,9 @@ private val LOCKSCREEN_NOTIFICATION_CONTENT_CLASSES = setOf(
 internal data class LockscreenLayoutResult(
     val rect: LockscreenSceneRect,
     val profile: CompiledSurfaceProfile,
-    val progressVisible: Boolean
+    val progressVisible: Boolean,
+    val mediaHeaderOffsetPx: Int = 0,
+    val notificationOffsetPx: Int = 0
 )
 
 internal fun shouldShowLockscreen(inputs: LockscreenVisibilityInputs): Boolean =
@@ -234,6 +238,11 @@ internal fun shouldKeepLockscreenAwake(
 
 internal fun isLockscreenNotificationContentClass(className: String): Boolean =
     className.substringAfterLast('.') in LOCKSCREEN_NOTIFICATION_CONTENT_CLASSES
+
+internal fun shouldUseLockscreenNotificationGeometry(
+    hasNotification: Boolean,
+    stackShown: Boolean
+): Boolean = hasNotification && stackShown
 
 internal fun shouldIncludeLockscreenNotificationChild(
     visibility: Int,
@@ -362,6 +371,84 @@ internal fun largestLockscreenFreeRegion(
     return if (below.height > above.height) below else above
 }
 
+internal data class AboveMediaRegionPlan(
+    val regions: List<PlacementRect>,
+    val notificationAdjusted: Boolean
+)
+
+/**
+ * Splits `[clockBottom + topMargin, mediaCardTop - mediaCardGap]` around real measured
+ * notification bounds so `above_media` lyrics avoid being covered by notifications.
+ */
+internal fun planAboveMediaRegions(
+    rootWidth: Int,
+    clockBottom: Int,
+    topMargin: Int,
+    mediaCardTop: Int,
+    mediaCardGap: Int,
+    notificationGap: Int,
+    notificationBounds: LockscreenNotificationBounds?
+): AboveMediaRegionPlan {
+    val top = clockBottom + topMargin
+    val bottom = mediaCardTop - mediaCardGap
+    if (bottom <= top) return AboveMediaRegionPlan(emptyList(), false)
+    val full = PlacementRect(0f, top.toFloat(), rootWidth.toFloat(), bottom.toFloat())
+    val bounds = notificationBounds?.takeIf { it.right > it.left }
+        ?: return AboveMediaRegionPlan(listOf(full), false)
+    if (bounds.bottom <= top || bounds.top >= bottom) {
+        return AboveMediaRegionPlan(listOf(full), false)
+    }
+    val regions = buildList {
+        val belowNotificationTop = maxOf(top, bounds.bottom + notificationGap)
+        if (belowNotificationTop < bottom) {
+            add(
+                PlacementRect(
+                    0f,
+                    belowNotificationTop.toFloat(),
+                    rootWidth.toFloat(),
+                    bottom.toFloat()
+                )
+            )
+        }
+        val aboveNotificationBottom = minOf(bottom, bounds.top - notificationGap)
+        if (top < aboveNotificationBottom) {
+            add(
+                PlacementRect(
+                    0f,
+                    top.toFloat(),
+                    rootWidth.toFloat(),
+                    aboveNotificationBottom.toFloat()
+                )
+            )
+        }
+    }
+    return AboveMediaRegionPlan(regions, true)
+}
+
+/**
+ * Fallback placement band below the media card / notification block when notifications squeeze
+ * the `above_media` area below the minimum lyric height.
+ */
+internal fun belowMediaFallbackRegion(
+    rootWidth: Int,
+    rootHeight: Int,
+    mediaCardTop: Int,
+    mediaCardBottom: Int?,
+    notificationGap: Int,
+    bottomReserve: Int,
+    notificationBounds: LockscreenNotificationBounds?
+): PlacementRect? {
+    val measuredBottom = notificationBounds
+        ?.takeIf { it.right > it.left && it.bottom > mediaCardTop }
+        ?.bottom
+    val contentBottom = mediaCardBottom ?: measuredBottom ?: return null
+    val top = (maxOf(contentBottom, measuredBottom ?: contentBottom) + notificationGap)
+        .coerceIn(0, rootHeight)
+    val bottom = (rootHeight - bottomReserve).coerceIn(top, rootHeight)
+    if (bottom <= top) return null
+    return PlacementRect(0f, top.toFloat(), rootWidth.toFloat(), bottom.toFloat())
+}
+
 internal fun lockscreenCardRegionAfterNotifications(
     rootWidth: Int,
     rootHeight: Int,
@@ -479,6 +566,9 @@ internal fun resolveLockscreenScenePlacement(
         minimumLyricHeight = MIN_HEIGHT_DP * density
     )
 }
+
+internal fun validLockscreenClockBottomCandidate(candidate: Int, hostHeight: Int): Int =
+    if (hostHeight > 1 && candidate in 1 until hostHeight) candidate else 0
 
 internal fun maximumLockscreenClockBottom(hostHeight: Int, candidates: List<Int>): Int =
     candidates.maxOrNull()?.coerceIn(0, hostHeight) ?: 0

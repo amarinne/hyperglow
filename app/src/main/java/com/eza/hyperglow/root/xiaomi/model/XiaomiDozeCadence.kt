@@ -90,10 +90,12 @@ internal class XiaomiHandlerDozeCadence : CanvasCadenceDriver {
         delayMs: Long,
         isActive: () -> Boolean,
         onInactive: () -> Unit,
-        onTick: () -> Unit
+        onTick: () -> Unit,
+        minIntervalFloorNanos: Long
     ) {
         tickCallback = onTick
-        view.postDelayed(frameRunnable, delayMs)
+        val floorMs = (minIntervalFloorNanos / 1_000_000L).coerceAtLeast(0L)
+        view.postDelayed(frameRunnable, maxOf(delayMs, floorMs))
     }
 
     override fun cancel(view: View) {

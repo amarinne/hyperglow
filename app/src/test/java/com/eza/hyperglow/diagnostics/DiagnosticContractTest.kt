@@ -214,6 +214,35 @@ class DiagnosticContractTest {
         assertEquals(checks, decoded?.productMetadata?.setupChecks)
     }
 
+    @Test
+    fun parseGetpropOutputExtractsOrderedNonBlankXiaomiProperties() {
+        val raw = """
+            [ro.product.mod_device]: [houji_global]
+            [ro.mi.os.version.name]: [OS3.0.12.0.WNCMIXM]
+            [ro.miui.build.region]: []
+            [unrelated.key]: [ignored]
+            malformed line without brackets
+            [ro.miui.ui.version.code]: [ 15 ]
+        """.trimIndent()
+        val parsed = DiagnosticReportFactory.parseGetpropOutput(
+            raw,
+            listOf(
+                "ro.mi.os.version.name",
+                "ro.miui.ui.version.code",
+                "ro.product.mod_device",
+                "ro.miui.build.region"
+            )
+        )
+
+        assertEquals(
+            listOf("ro.mi.os.version.name", "ro.miui.ui.version.code", "ro.product.mod_device"),
+            parsed.keys.toList()
+        )
+        assertEquals("OS3.0.12.0.WNCMIXM", parsed["ro.mi.os.version.name"])
+        assertEquals("15", parsed["ro.miui.ui.version.code"])
+        assertEquals("houji_global", parsed["ro.product.mod_device"])
+    }
+
     private fun sampleReport(
         description: String = "Compatibility problem",
         privateLog: String = "filtered module log"

@@ -2,8 +2,7 @@ package com.eza.hyperglow.root.xiaomi.power
 
 import android.os.Handler
 import android.os.Looper
-import com.eza.hyperglow.customization.MAX_AOD_BRIGHTNESS
-import com.eza.hyperglow.customization.MIN_AOD_BRIGHTNESS
+import com.eza.hyperglow.customization.AodBrightnessMode
 import com.eza.hyperglow.root.platform.HookLogger
 import com.eza.hyperglow.root.platform.HookRegistry
 import com.eza.hyperglow.root.platform.loaderTag
@@ -17,6 +16,7 @@ import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.util.Collections
 import java.util.WeakHashMap
+import java.util.concurrent.locks.ReentrantLock
 
 object AodBrightnessHook {
     private val hookedClassLoaders = Collections.synchronizedSet(
@@ -53,7 +53,7 @@ object AodBrightnessHook {
         if (!hookedClassLoaders.add(classLoader)) return
 
         AodBrightnessController.registerTarget(readableBrightness)
-        HookRegistry.hook(module, FEATURE_ID, adapterMethod, BrightnessHooker)
+        HookRegistry.hook(module, FEATURE_ID, adapterMethod, BrightnessHooker(adapterMethod))
         HookRegistry.hook(module, FEATURE_ID, transitionMethod, TransitionHooker)
         val constructorHooker = AdapterConstructorHooker(adapterMethod)
         for (constructor in adapterClass.declaredConstructors) {
@@ -110,12 +110,20 @@ object AodBrightnessHook {
         }
     }
 
-    private object BrightnessHooker : Hooker {
+    private class BrightnessHooker(private val brightnessMethod: Method) : Hooker {
         override fun intercept(chain: Chain): Any? {
             if (chain.args.size != 1) return chain.proceed()
             val requested = chain.args.firstOrNull() as? Int ?: return chain.proceed()
-            val resolved = AodBrightnessController.resolveBrightnessRequest(requested)
-            return chain.proceed(arrayOf(resolved))
+            // Adopt a live adapter that pre-dated the constructor hook (e.g., hot reload)
+            // without wiping dozeStateName, and serialize resolution through adapter execution
+            // so a superseded replay cannot land after a newer stock request.
+            return AodBrightnessController.interceptBrightness(
+                adapter = chain.thisObject,
+                brightnessMethod = brightnessMethod,
+                requested = requested
+            ) { resolved ->
+                chain.proceed(arrayOf(resolved))
+            }
         }
     }
 
@@ -131,139 +139,366 @@ object AodBrightnessHook {
     private const val TAG = "AodBrightnessHook"
 }
 
+internal interface ReplayDispatcher {
+    fun post(runnable: Runnable)
+    fun cancel(runnable: Runnable)
+}
+
+private class HandlerReplayDispatcher(private val handler: Handler) : ReplayDispatcher {
+    override fun post(runnable: Runnable) {
+        handler.post(runnable)
+    }
+
+    override fun cancel(runnable: Runnable) {
+        handler.removeCallbacks(runnable)
+    }
+}
+
 object AodBrightnessController {
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private var guardActive = false
-    private var dozeStateName: String? = null
-    private var activeAdapter = WeakReference<Any>(null)
-    private var adapterSetBrightness = WeakReference<Method>(null)
-    private var lastRawBrightness: Int? = null
-    private var readableBrightness = DEFAULT_READABLE_BRIGHTNESS
-    private var brightnessOverrideEnabled = false
-    private var brightnessOverrideLevel = DEFAULT_READABLE_BRIGHTNESS
-    private var pendingResubmit: Runnable? = null
-
-    @Synchronized
-    fun registerAdapter(adapter: Any, brightnessMethod: Method) {
-        pendingResubmit?.let(mainHandler::removeCallbacks)
-        pendingResubmit = null
-        activeAdapter = WeakReference(adapter)
-        adapterSetBrightness = WeakReference(brightnessMethod)
-        lastRawBrightness = null
-        dozeStateName = null
-        HookLogger.i(TAG, "AOD brightness adapter captured")
+    private val mainDispatcher: ReplayDispatcher by lazy {
+        HandlerReplayDispatcher(Handler(Looper.getMainLooper()))
     }
+    private val state = AodBrightnessState(
+        dispatcherFactory = ::currentThreadDispatcher,
+        logInfo = { HookLogger.i(TAG, it) },
+        logWarn = { message, error -> HookLogger.w(TAG, message, error) }
+    )
 
-    @Synchronized
-    fun registerTarget(target: Int) {
-        if (target <= 0) return
-        readableBrightness = target
-    }
-
-    @Synchronized
-    fun setBrightnessOverride(enabled: Boolean, level: Int) {
-        val normalizedLevel = level.coerceIn(MIN_AOD_BRIGHTNESS, MAX_AOD_BRIGHTNESS)
-        if (brightnessOverrideEnabled == enabled && brightnessOverrideLevel == normalizedLevel) {
-            return
+    private fun currentThreadDispatcher(): ReplayDispatcher {
+        val looper = Looper.myLooper()
+        return if (looper != null && looper != Looper.getMainLooper()) {
+            HandlerReplayDispatcher(Handler(looper))
+        } else {
+            mainDispatcher
         }
-        brightnessOverrideEnabled = enabled
-        brightnessOverrideLevel = normalizedLevel
-        scheduleResubmitLocked(guardActive)
     }
+
+    fun registerAdapter(adapter: Any, brightnessMethod: Method) =
+        state.registerAdapter(adapter, brightnessMethod)
+
+    fun adoptAdapter(adapter: Any, brightnessMethod: Method) =
+        state.adoptAdapter(adapter, brightnessMethod)
+
+    fun registerTarget(target: Int) = state.registerTarget(target)
+
+    fun setBrightnessMode(mode: AodBrightnessMode) = state.setBrightnessMode(mode)
 
     /**
      * Drops the pending re-submit owned by this generation so it cannot fire after
      * the old module class loader is retired by hot reload.
      */
-    @Synchronized
-    fun cancelPendingForReload() {
-        pendingResubmit?.let(mainHandler::removeCallbacks)
-        pendingResubmit = null
-    }
+    fun cancelPendingForReload() = state.cancelPendingForReload()
 
-    @Synchronized
-    fun noteDozeState(stateName: String?) {
-        val changed = dozeStateName != stateName
-        dozeStateName = stateName
-        if (changed && stateName == "DOZE_AOD" && guardActive) {
-            // Xiaomi can send the first low request before the state transition finishes. Re-run
-            // that raw request after the exact state is known so the initial AOD frame is readable.
-            scheduleResubmitLocked(requestedGuardState = true)
+    fun noteDozeState(stateName: String?) = state.noteDozeState(stateName)
+
+    fun resolveBrightnessRequest(requested: Int): Int = state.resolveBrightnessRequest(requested)
+
+    fun <T> interceptBrightness(
+        adapter: Any?,
+        brightnessMethod: Method,
+        requested: Int,
+        proceed: (Int) -> T
+    ): T? = state.interceptBrightness(adapter, brightnessMethod, requested, proceed)
+
+    fun setLyricGuardActive(active: Boolean) = state.setLyricGuardActive(active)
+
+    private const val TAG = "AodBrightnessController"
+}
+
+internal class AodBrightnessState(
+    private val dispatcherFactory: () -> ReplayDispatcher,
+    private val logInfo: (String) -> Unit = {},
+    private val logWarn: (String, Throwable) -> Unit = { _, _ -> },
+    private val beforeReplayInvoke: () -> Unit = {}
+) {
+    constructor(
+        post: (Runnable) -> Unit,
+        cancel: (Runnable) -> Unit,
+        logInfo: (String) -> Unit = {},
+        logWarn: (String, Throwable) -> Unit = { _, _ -> },
+        beforeReplayInvoke: () -> Unit = {}
+    ) : this(
+        dispatcherFactory = {
+            object : ReplayDispatcher {
+                override fun post(runnable: Runnable) = post(runnable)
+                override fun cancel(runnable: Runnable) = cancel(runnable)
+            }
+        },
+        logInfo = logInfo,
+        logWarn = logWarn,
+        beforeReplayInvoke = beforeReplayInvoke
+    )
+
+    private class PendingReplay(
+        val runnable: Runnable,
+        val adapter: Any,
+        val method: Method,
+        val expectedGeneration: Long,
+        val requestedGuardState: Boolean,
+        val expectedDozeState: String?,
+        var applied: Boolean = false
+    )
+
+    // Strict lock ordering: adapterApplyLock -> stateLock (never the reverse).
+    // stateLock is never held across host adapter invocation so state updates do not block.
+    private val stateLock = Any()
+    private val adapterApplyLock = ReentrantLock()
+    private val activeReplay = ThreadLocal<PendingReplay?>()
+    private var guardActive = false
+    private var dozeStateName: String? = null
+    private var activeAdapter = WeakReference<Any>(null)
+    private var adapterSetBrightness = WeakReference<Method>(null)
+    private var adapterDispatcher: ReplayDispatcher? = null
+    private var lastRawBrightness: Int? = null
+    private var readableBrightness = DEFAULT_READABLE_BRIGHTNESS
+    private var brightnessMode = AodBrightnessMode.DEFAULT
+    private var pendingResubmit: Runnable? = null
+    private var pendingDispatcher: ReplayDispatcher? = null
+    private var requestGeneration = 0L
+
+    fun registerAdapter(adapter: Any, brightnessMethod: Method) {
+        val dispatcher = dispatcherFactory()
+        synchronized(stateLock) {
+            cancelPendingLocked()
+            requestGeneration++
+            activeAdapter = WeakReference(adapter)
+            adapterSetBrightness = WeakReference(brightnessMethod)
+            adapterDispatcher = dispatcher
+            lastRawBrightness = null
+            dozeStateName = null
+            logInfo("AOD brightness adapter captured")
         }
     }
 
-    @Synchronized
-    fun resolveBrightnessRequest(requested: Int): Int {
+    fun adoptAdapter(adapter: Any, brightnessMethod: Method): Boolean = synchronized(stateLock) {
+        adoptAdapterLocked(adapter, brightnessMethod)
+    }
+
+    private fun adoptAdapterLocked(adapter: Any, brightnessMethod: Method): Boolean {
+        if (activeAdapter.get() === adapter && adapterSetBrightness.get() === brightnessMethod) {
+            return false
+        }
+        cancelPendingLocked()
+        requestGeneration++
+        activeAdapter = WeakReference(adapter)
+        adapterSetBrightness = WeakReference(brightnessMethod)
+        adapterDispatcher = dispatcherFactory()
+        logInfo("AOD brightness adapter adopted")
+        return true
+    }
+
+    fun registerTarget(target: Int) {
+        synchronized(stateLock) {
+            if (target <= 0) return
+            readableBrightness = target
+        }
+    }
+
+    fun setBrightnessMode(mode: AodBrightnessMode) {
+        synchronized(stateLock) {
+            if (brightnessMode == mode) return
+            brightnessMode = mode
+            // Only cancel/replace queued work when actively overriding in DOZE_AOD; otherwise a
+            // queued guard-release restoration must remain intact.
+            if (guardActive && dozeStateName == DOZE_AOD_STATE) {
+                scheduleResubmitLocked(requestedGuardState = true)
+            }
+        }
+    }
+
+    fun cancelPendingForReload() {
+        synchronized(stateLock) {
+            cancelPendingLocked()
+            requestGeneration++
+        }
+    }
+
+    fun noteDozeState(stateName: String?) {
+        synchronized(stateLock) {
+            if (dozeStateName == stateName) return
+            dozeStateName = stateName
+            cancelPendingLocked()
+            requestGeneration++
+            if (stateName == DOZE_AOD_STATE && guardActive) {
+                // Xiaomi can send the first low request before the state transition finishes. Re-run
+                // that raw request after the exact state is known so the initial AOD frame is readable.
+                scheduleResubmitLocked(requestedGuardState = true)
+            }
+        }
+    }
+
+    fun resolveBrightnessRequest(requested: Int): Int = synchronized(stateLock) {
+        resolveStockBrightnessLocked(requested)
+    }
+
+    /**
+     * Serializes brightness resolution and host adapter application on [adapterApplyLock] while
+     * releasing [stateLock] before invoking [proceed].
+     *
+     * On Xiaomi's owning Looper thread, stock calls and queued replays already share one FIFO
+     * queue; [adapterApplyLock] also enforces a single execution order across threads so a
+     * validated replay can never apply stale brightness after a concurrent stock request.
+     *
+     * Returns `null` when a queued self-replay was superseded before entering [proceed].
+     */
+    fun <T> interceptBrightness(
+        adapter: Any?,
+        brightnessMethod: Method,
+        requested: Int,
+        proceed: (Int) -> T
+    ): T? {
+        adapterApplyLock.lock()
+        try {
+            val resolved = synchronized(stateLock) {
+                val replay = activeReplay.get()
+                if (replay != null) {
+                    activeReplay.remove()
+                    val valid = pendingResubmit === replay.runnable &&
+                        requestGeneration == replay.expectedGeneration &&
+                        guardActive == replay.requestedGuardState &&
+                        dozeStateName == replay.expectedDozeState &&
+                        dozeStateName == DOZE_AOD_STATE &&
+                        adapter != null &&
+                        adapter === replay.adapter &&
+                        activeAdapter.get() === adapter &&
+                        adapterSetBrightness.get() === brightnessMethod &&
+                        brightnessMethod === replay.method
+                    if (!valid) return null
+                    pendingResubmit = null
+                    pendingDispatcher = null
+                    replay.applied = true
+                    computeResolvedLocked(requested)
+                } else {
+                    if (adapter != null) {
+                        adoptAdapterLocked(adapter, brightnessMethod)
+                    }
+                    resolveStockBrightnessLocked(requested)
+                }
+            }
+            return proceed(resolved)
+        } finally {
+            adapterApplyLock.unlock()
+        }
+    }
+
+    private fun resolveStockBrightnessLocked(requested: Int): Int {
+        // A newer stock request supersedes any queued replay so an older raw value cannot
+        // overwrite lastRawBrightness or replay stale brightness into the adapter.
+        cancelPendingLocked()
+        requestGeneration++
         lastRawBrightness = requested
+        return computeResolvedLocked(requested)
+    }
+
+    private fun computeResolvedLocked(requested: Int): Int {
         val resolved = resolveAodBrightnessRequest(
             requestedBrightness = requested,
             readableBrightness = readableBrightness,
             lyricGuardActive = guardActive,
             dozeStateName = dozeStateName,
-            brightnessOverrideEnabled = brightnessOverrideEnabled,
-            brightnessOverrideLevel = brightnessOverrideLevel
+            brightnessMode = brightnessMode
         )
         if (resolved != requested) {
-            HookLogger.i(
-                TAG,
-                "AOD brightness clamped raw=$requested resolved=$resolved state=$dozeStateName"
+            logInfo(
+                "AOD brightness clamped raw=$requested resolved=$resolved " +
+                    "mode=${brightnessMode.prefValue} state=$dozeStateName"
             )
         }
         return resolved
     }
 
-    @Synchronized
     fun setLyricGuardActive(active: Boolean) {
-        if (guardActive == active) return
-        guardActive = active
-        scheduleResubmitLocked(active)
+        synchronized(stateLock) {
+            if (guardActive == active) return
+            guardActive = active
+            cancelPendingLocked()
+            if (dozeStateName == DOZE_AOD_STATE) {
+                scheduleResubmitLocked(active)
+            }
+        }
+    }
+
+    private fun cancelPendingLocked() {
+        val pending = pendingResubmit
+        if (pending != null) {
+            pendingDispatcher?.cancel(pending)
+        }
+        pendingResubmit = null
+        pendingDispatcher = null
     }
 
     private fun scheduleResubmitLocked(requestedGuardState: Boolean) {
-        pendingResubmit?.let(mainHandler::removeCallbacks)
-        pendingResubmit = null
+        cancelPendingLocked()
         val raw = lastRawBrightness
         val adapter = activeAdapter.get()
         val method = adapterSetBrightness.get()
-        if (raw == null || raw < 0 || adapter == null || method == null) return
+        val dispatcher = adapterDispatcher
+        // Zero/non-positive raw requests are never overridden, so replaying them cannot change
+        // the resolved level and would only risk re-sending an off request out of order.
+        if (raw == null || raw <= 0 || adapter == null || method == null || dispatcher == null) {
+            return
+        }
+        val expectedGeneration = requestGeneration
+        val expectedDozeState = dozeStateName
         val adapterRef = WeakReference(adapter)
         val resubmit = object : Runnable {
             override fun run() {
                 try {
                     val currentAdapter = adapterRef.get()
-                    val allowed = synchronized(this@AodBrightnessController) {
-                        pendingResubmit === this &&
+                    val replay = synchronized(stateLock) {
+                        if (currentAdapter != null &&
+                            pendingResubmit === this &&
+                            requestGeneration == expectedGeneration &&
                             guardActive == requestedGuardState &&
-                            currentAdapter != null &&
+                            dozeStateName == expectedDozeState &&
+                            dozeStateName == DOZE_AOD_STATE &&
                             activeAdapter.get() === currentAdapter &&
                             adapterSetBrightness.get() === method
+                        ) {
+                            PendingReplay(
+                                runnable = this,
+                                adapter = currentAdapter,
+                                method = method,
+                                expectedGeneration = expectedGeneration,
+                                requestedGuardState = requestedGuardState,
+                                expectedDozeState = expectedDozeState
+                            )
+                        } else {
+                            null
+                        }
                     }
-                    if (!allowed || currentAdapter == null) return
+                    if (replay == null) return
+                    activeReplay.set(replay)
                     try {
-                        method.invoke(currentAdapter, raw)
-                        HookLogger.i(
-                            TAG,
-                            "AOD brightness raw request re-submitted raw=$raw " +
-                                "guard=$requestedGuardState"
-                        )
+                        beforeReplayInvoke()
+                        method.invoke(replay.adapter, raw)
+                        if (replay.applied) {
+                            logInfo(
+                                "AOD brightness raw request re-submitted raw=$raw " +
+                                    "guard=$requestedGuardState"
+                            )
+                        }
                     } catch (error: Exception) {
                         (error as? InvocationTargetException)?.cause
                             ?.let { if (it is Error) throw it }
-                        HookLogger.w(TAG, "AOD brightness re-submit failed", error)
+                        logWarn("AOD brightness re-submit failed", error)
+                    } finally {
+                        activeReplay.remove()
                     }
                 } finally {
-                    synchronized(this@AodBrightnessController) {
-                        if (pendingResubmit === this) pendingResubmit = null
+                    synchronized(stateLock) {
+                        if (pendingResubmit === this) {
+                            pendingResubmit = null
+                            pendingDispatcher = null
+                        }
                     }
                 }
             }
         }
         pendingResubmit = resubmit
-        mainHandler.post(resubmit)
+        pendingDispatcher = dispatcher
+        dispatcher.post(resubmit)
     }
-
-    private const val DEFAULT_READABLE_BRIGHTNESS = 255
-    private const val TAG = "AodBrightnessController"
 }
 
 internal fun resolveAodBrightnessRequest(
@@ -271,20 +506,22 @@ internal fun resolveAodBrightnessRequest(
     readableBrightness: Int,
     lyricGuardActive: Boolean,
     dozeStateName: String?,
-    brightnessOverrideEnabled: Boolean = false,
-    brightnessOverrideLevel: Int = DEFAULT_READABLE_BRIGHTNESS
+    brightnessMode: AodBrightnessMode = AodBrightnessMode.DEFAULT
 ): Int {
     val eligible = lyricGuardActive &&
-        dozeStateName == "DOZE_AOD" &&
+        dozeStateName == DOZE_AOD_STATE &&
         requestedBrightness > 0 &&
         readableBrightness > 0
-    return if (!eligible) {
-        requestedBrightness
-    } else if (brightnessOverrideEnabled) {
-        brightnessOverrideLevel.coerceIn(MIN_AOD_BRIGHTNESS, MAX_AOD_BRIGHTNESS)
-    } else {
-        requestedBrightness.coerceAtLeast(readableBrightness)
+    if (!eligible) return requestedBrightness
+    return when (brightnessMode) {
+        AodBrightnessMode.AUTO -> requestedBrightness
+        AodBrightnessMode.LOW -> LOW_AOD_BRIGHTNESS
+        // Send CommonUtils.BRIGHTNESS_ON (readableBrightness) rather than 255 so
+        // MiuiDozeBrightnessTimeoutAdapter keeps its stock 10 s hold delay.
+        AodBrightnessMode.HIGH -> requestedBrightness.coerceAtLeast(readableBrightness)
     }
 }
 
+private const val DOZE_AOD_STATE = "DOZE_AOD"
+private const val LOW_AOD_BRIGHTNESS = 1
 private const val DEFAULT_READABLE_BRIGHTNESS = 255

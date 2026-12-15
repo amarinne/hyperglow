@@ -61,13 +61,52 @@ internal data class StoredXiaomiCapabilityReport(
     val totalCapabilityCount: Int get() = XiaomiCapability.entries.size
 }
 
+internal const val PARTIAL_AOD_DOWNGRADE_GRACE_MS = 10 * 60 * 1000L
+
+/**
+ * Guards against a transient SystemUI capability report sent before the dynamic `com.miui.aod`
+ * dex loads overwriting a recently persisted full `AVAILABLE` report on the same ROM versions.
+ */
+internal fun shouldIgnorePartialAodDowngrade(
+    incomingAodSurfaceProbe: Boolean,
+    incomingSystemUiVersion: String,
+    incomingAodVersion: String,
+    existingProfileState: XiaomiProfileState,
+    existingAodSurfaceProbe: Boolean,
+    existingSystemUiVersion: String,
+    existingAodVersion: String,
+    existingAgeMs: Long,
+    graceMs: Long = PARTIAL_AOD_DOWNGRADE_GRACE_MS
+): Boolean = !incomingAodSurfaceProbe &&
+    existingProfileState == XiaomiProfileState.AVAILABLE &&
+    existingAodSurfaceProbe &&
+    incomingSystemUiVersion == existingSystemUiVersion &&
+    incomingAodVersion == existingAodVersion &&
+    existingAgeMs in 0..graceMs
+
 internal object XiaomiCapabilityStore {
     internal const val PREFS = "xiaomi_capabilities"
 
     fun save(context: Context, bundle: Bundle) {
         val report = XiaomiCapabilityBundleCodec.fromBundle(bundle) ?: return
-        val reportedAt = report.reportedAtUtcMillis.takeIf { it > 0L }
-            ?: System.currentTimeMillis()
+        val now = System.currentTimeMillis()
+        val existing = read(context)
+        if (existing.hasReport && shouldIgnorePartialAodDowngrade(
+                incomingAodSurfaceProbe =
+                    report.rawProbes[XiaomiSymbolProbe.AOD_SURFACE_LIFECYCLE] == true,
+                incomingSystemUiVersion = report.systemUiVersion,
+                incomingAodVersion = report.aodVersion,
+                existingProfileState = existing.profileState,
+                existingAodSurfaceProbe =
+                    existing.rawProbes[XiaomiSymbolProbe.AOD_SURFACE_LIFECYCLE.name] == true,
+                existingSystemUiVersion = existing.systemUiVersion,
+                existingAodVersion = existing.aodVersion,
+                existingAgeMs = now - existing.reportedAtUtcMillis
+            )
+        ) {
+            return
+        }
+        val reportedAt = report.reportedAtUtcMillis.takeIf { it > 0L } ?: now
         val probeNames = report.rawProbes.keys.map { it.name }.toSet()
         val presentProbes = report.rawProbes.filterValues { it }.keys.map { it.name }.toSet()
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()

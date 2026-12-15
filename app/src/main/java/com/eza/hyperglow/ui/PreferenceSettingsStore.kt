@@ -53,6 +53,8 @@ internal class PreferenceSettingsStore(
                 ConfigBackupCodec.floatFields.forEach { editor.putFloat(it.key, it.read(config)) }
                 ConfigBackupCodec.longFields.forEach { editor.putLong(it.key, it.read(config)) }
                 ConfigBackupCodec.stringFields.forEach { editor.putString(it.key, it.read(config)) }
+                editor.remove(AodRenderPreferences.OVERRIDE_BRIGHTNESS)
+                editor.remove(AodRenderPreferences.AOD_BRIGHTNESS)
                 editor.commit()
             }.getOrDefault(false)
             // Component/task state follows the persisted snapshot, never optimistic memory, so
@@ -105,8 +107,7 @@ internal class PreferenceSettingsStore(
                         raiseToAod = config.raiseToAod,
                         suppressLockscreenEditorLongPress =
                             config.suppressLockscreenEditorLongPress,
-                        aodBrightnessOverride = config.aodBrightnessOverride,
-                        aodBrightnessLevel = config.aodBrightnessLevel
+                        aodBrightnessMode = config.aodBrightnessMode
                     ),
                     currentProcessUserId()
                 )

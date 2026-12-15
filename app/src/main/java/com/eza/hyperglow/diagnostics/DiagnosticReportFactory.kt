@@ -160,6 +160,7 @@ internal object DiagnosticReportFactory {
                     "keepAodActiveWithoutTimedLyrics" to
                         renderPreferences.keepAwakeUnsynced.toString(),
                     "keepAodActiveDurationMs" to renderPreferences.keepAwakeDurationMs.toString(),
+                    "noLyricsBehavior" to renderPreferences.noLyricsBehavior,
                     "lockscreenKeepAwake" to renderPreferences.lockscreenKeepAwake.toString(),
                     "raiseToAod" to renderPreferences.raiseToAod.toString(),
                     "positionFollowing" to
@@ -191,8 +192,7 @@ internal object DiagnosticReportFactory {
             androidDisplay = Build.DISPLAY.orEmpty().utf8Prefix(256),
             androidIncremental = Build.VERSION.INCREMENTAL.orEmpty().utf8Prefix(256),
             buildFingerprint = Build.FINGERPRINT.orEmpty().utf8Prefix(1_024),
-            xiaomiOsProperties = XIAOMI_PROPERTY_KEYS.associateWith(::readProperty)
-                .filterValues { it.isNotBlank() },
+            xiaomiOsProperties = readProperties(XIAOMI_PROPERTY_KEYS),
             locales = context.resources.configuration.locales.toLanguageTags()
                 .split(',')
                 .filter(String::isNotBlank)
@@ -222,16 +222,47 @@ internal object DiagnosticReportFactory {
             DiagnosticPackageVersion(false, "unavailable", 0L)
         }
 
-    private fun readProperty(key: String): String = try {
-        val process = ProcessBuilder("/system/bin/getprop", key).redirectErrorStream(true).start()
-        if (!process.waitFor(PROPERTY_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+    private fun readProperties(keys: List<String>): Map<String, String> = try {
+        val process = ProcessBuilder("/system/bin/getprop").redirectErrorStream(true).start()
+        var output = ""
+        val reader = Thread {
+            output = runCatching {
+                process.inputStream.bufferedReader().use { it.readText() }
+            }.getOrDefault("")
+        }.apply {
+            isDaemon = true
+            start()
+        }
+        val exited = process.waitFor(PROPERTY_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        if (!exited) {
             process.destroyForcibly()
-            ""
+            reader.join(100L)
+            emptyMap()
         } else {
-            process.inputStream.bufferedReader().use { it.readLine().orEmpty() }.utf8Prefix(256)
+            reader.join(PROPERTY_TIMEOUT_MS)
+            if (reader.isAlive) emptyMap() else parseGetpropOutput(output, keys)
         }
     } catch (_: Exception) {
-        ""
+        emptyMap()
+    }
+
+    internal fun parseGetpropOutput(output: String, keys: List<String>): Map<String, String> {
+        val wanted = keys.toHashSet()
+        val found = HashMap<String, String>(keys.size)
+        for (line in output.lineSequence()) {
+            if (!line.startsWith("[")) continue
+            val separator = line.indexOf("]: [")
+            if (separator <= 1 || !line.endsWith("]")) continue
+            val key = line.substring(1, separator)
+            if (key !in wanted) continue
+            val value = line.substring(separator + 4, line.length - 1).trim().utf8Prefix(256)
+            if (value.isNotEmpty()) found[key] = value
+        }
+        val ordered = LinkedHashMap<String, String>(found.size)
+        for (key in keys) {
+            found[key]?.let { ordered[key] = it }
+        }
+        return ordered
     }
 
     private val XIAOMI_PROPERTY_KEYS = listOf(

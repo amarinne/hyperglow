@@ -1,6 +1,7 @@
 package com.eza.hyperglow.root.customization
 
 import android.os.Bundle
+import com.eza.hyperglow.customization.AodBrightnessMode
 import com.eza.hyperglow.customization.CompiledCustomization
 import com.eza.hyperglow.customization.CompiledSurfaceProfile
 import com.eza.hyperglow.customization.SceneCompiler
@@ -9,8 +10,6 @@ import com.eza.hyperglow.customization.MAX_LYRIC_TEXT_SIZE_PERCENT
 import com.eza.hyperglow.customization.normalizeCardAlpha
 import com.eza.hyperglow.customization.normalizeCardColor
 import com.eza.hyperglow.customization.normalizePaletteValue
-import com.eza.hyperglow.customization.MAX_AOD_BRIGHTNESS
-import com.eza.hyperglow.customization.MIN_AOD_BRIGHTNESS
 import com.eza.hyperglow.customization.normalizeLyricLineLimit
 import com.eza.hyperglow.customization.normalizeSongInfoArtistSizePercent
 import com.eza.hyperglow.customization.normalizePauseLingerMs
@@ -74,11 +73,9 @@ internal object SystemUiCustomizationValidator {
                 hash = "",
                 sourceId = normalizeIdentifier(configuration.sourceId),
                 pauseLingerMs = normalizePauseLingerMs(configuration.pauseLingerMs),
-                aodBrightnessOverride = configuration.aodBrightnessOverride,
-                aodBrightnessLevel = configuration.aodBrightnessLevel.coerceIn(
-                    MIN_AOD_BRIGHTNESS,
-                    MAX_AOD_BRIGHTNESS
-                ),
+                aodBrightnessMode = AodBrightnessMode.fromPrefValue(
+                    configuration.aodBrightnessMode
+                ).prefValue,
                 profiles = profiles
             )
         )
@@ -178,6 +175,8 @@ internal object SystemUiCustomizationValidator {
     )
     private val ANCHORS = setOf(
         "below_stock_clock",
+        "above_media",
+        "below_media",
         "screen_center",
         "screen_top_safe",
         "screen_bottom_safe",

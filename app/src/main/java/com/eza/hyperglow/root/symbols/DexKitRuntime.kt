@@ -36,6 +36,7 @@ internal data class AcquiredBridges(
 internal interface DexBridgeHandle : Closeable {
     val dexNum: Int
     fun findClasses(query: FindClass, loader: ClassLoader): List<() -> Class<*>>
+    fun findClassNames(query: FindClass): List<String> = emptyList()
     fun findMethods(query: FindMethod, loader: ClassLoader): List<() -> Method>
     fun findFields(query: FindField, loader: ClassLoader): List<() -> Field>
     fun findInterfaceMethods(
@@ -52,6 +53,9 @@ private class RealDexBridgeHandle(
 
     override fun findClasses(query: FindClass, loader: ClassLoader): List<() -> Class<*>> =
         bridge.findClass(query).map { data -> { data.getInstance(loader) } }
+
+    override fun findClassNames(query: FindClass): List<String> =
+        bridge.findClass(query).map { it.name }
 
     override fun findMethods(query: FindMethod, loader: ClassLoader): List<() -> Method> =
         bridge.findMethod(query).map { data -> { data.getMethodInstance(loader) } }

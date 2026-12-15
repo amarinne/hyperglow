@@ -117,10 +117,15 @@ internal fun projectToDisplay(
     val rejectConcurrentJapaneseReading = concurrentRow?.let {
         hasLanguageInconsistentKanaRuby(document, it.ruby.map { ruby -> ruby.reading })
     } == true
+    val noLyricsOriginal = when (normalizeNoLyricsBehavior(prefs.noLyricsBehavior)) {
+        NO_LYRICS_BEHAVIOR_MUSIC_INFO -> metadata.ifBlank { "♪" }
+        NO_LYRICS_BEHAVIOR_RESTORE_DEFAULT -> ""
+        else -> "♪"
+    }
     val original = when {
         showResponseCredit -> document?.responseCredit.orEmpty()
         showLargeMetadata -> metadata
-        unsynced || noLyrics -> "♪"
+        unsynced || noLyrics -> noLyricsOriginal
         presentedRow != null -> presentedRow.text
         timedDocument != null || state.status == "loading" -> "♪"
         fallbackLine != null -> fallbackLine

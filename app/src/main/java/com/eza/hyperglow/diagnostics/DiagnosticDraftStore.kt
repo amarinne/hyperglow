@@ -8,8 +8,8 @@ internal object DiagnosticDraftStore {
     private const val FILE_NAME = "diagnostic-report-pending.json"
 
     fun save(context: Context, report: DiagnosticReportEnvelope): Boolean {
-        val encoded = DiagnosticReportCodec.encode(report)
         return try {
+            val encoded = DiagnosticReportCodec.encode(report)
             File(context.cacheDir, FILE_NAME).writeText(encoded, Charsets.UTF_8)
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                 .putLong(KEY_CREATED_AT, System.currentTimeMillis())

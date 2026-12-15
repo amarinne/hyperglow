@@ -15,7 +15,8 @@ class SurfaceCapabilityGatesTest {
         assertTrue(gates.aodSurface)
         assertTrue(gates.suppressStockAod)
         assertFalse(gates.aodLifetime)
-        assertFalse(gates.aodBrightnessOverride)
+        assertFalse(gates.aodBrightness)
+        assertFalse(gates.aodBrightnessBlockedByFullAod)
         assertFalse(gates.aodPositionFollowing)
     }
 
@@ -35,7 +36,8 @@ class SurfaceCapabilityGatesTest {
 
         assertTrue(gates.aodSurface)
         assertTrue(gates.aodLifetime)
-        assertTrue(gates.aodBrightnessOverride)
+        assertTrue(gates.aodBrightness)
+        assertFalse(gates.aodBrightnessBlockedByFullAod)
         assertTrue(gates.aodPositionFollowing)
         assertTrue(gates.raiseToAod)
         assertTrue(gates.lockscreenHost)
@@ -48,9 +50,26 @@ class SurfaceCapabilityGatesTest {
 
         assertFalse(gates.aodSurface)
         assertFalse(gates.aodLifetime)
-        assertFalse(gates.aodBrightnessOverride)
+        assertFalse(gates.aodBrightness)
+        assertFalse(gates.aodBrightnessBlockedByFullAod)
         assertFalse(gates.suppressStockAod)
         assertFalse(gates.lockscreenHost)
+    }
+
+    @Test
+    fun fullScreenAodDisablesXiaomiBrightnessControlWithReasonFlag() {
+        val gates = resolveSurfaceCapabilityGates(
+            report(
+                XiaomiCapability.AOD_SURFACE,
+                XiaomiCapability.AOD_LIFETIME_GUARD,
+                XiaomiCapability.FULL_AOD
+            ),
+            fullScreenAodActive = true
+        )
+
+        assertTrue(gates.aodLifetime)
+        assertFalse(gates.aodBrightness)
+        assertTrue(gates.aodBrightnessBlockedByFullAod)
     }
 
     private fun report(vararg capabilities: XiaomiCapability) = StoredXiaomiCapabilityReport(

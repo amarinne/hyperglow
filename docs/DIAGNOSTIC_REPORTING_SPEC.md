@@ -34,8 +34,7 @@ restores the diagnostic-logging value that existed before capture and deletes te
 ## Intake contract
 
 - URL comes from build-time `DIAGNOSTIC_INTAKE_URL`; official builds use
-  `https://reports.eza.dpdns.org/v1/reports`. The legacy DXF host proxies to the same intake without
-  redirects during migration.
+  `https://reports.eza.dpdns.org/v1/reports`.
 - HTTPS `POST`, `application/json`, no redirects, credentials, embedded secret, automatic retry, or
   networking dependency. Request deadline: 15 seconds.
 - Client report limit: 384 KiB UTF-8.

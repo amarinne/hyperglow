@@ -1,6 +1,7 @@
 package com.eza.hyperglow.root.customization
 
 import com.eza.hyperglow.aod.RuntimeCustomization
+import com.eza.hyperglow.customization.AodBrightnessMode
 import com.eza.hyperglow.customization.SceneCompiler
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -18,8 +19,7 @@ class CompiledCustomizationWirePayloadTest {
             pauseLingerMs = 30_000L,
             raiseToAod = true,
             suppressLockscreenEditorLongPress = true,
-            aodBrightnessOverride = true,
-            aodBrightnessLevel = 73
+            aodBrightnessMode = AodBrightnessMode.LOW
         )
         val payload = CompiledCustomizationBundleCodec.toWirePayload(configuration, userId = 10)
 
@@ -53,18 +53,12 @@ class CompiledCustomizationWirePayloadTest {
                 expectedUserId = 10
             )?.suppressLockscreenEditorLongPress == true
         )
-        assertTrue(
-            CompiledCustomizationBundleCodec.fromWirePayload(
-                payload,
-                expectedUserId = 10
-            )?.aodBrightnessOverride == true
-        )
         assertEquals(
-            73,
+            AodBrightnessMode.LOW.prefValue,
             CompiledCustomizationBundleCodec.fromWirePayload(
                 payload,
                 expectedUserId = 10
-            )?.aodBrightnessLevel
+            )?.aodBrightnessMode
         )
         assertNull(
             CompiledCustomizationBundleCodec.fromWirePayload(payload, expectedUserId = 0)

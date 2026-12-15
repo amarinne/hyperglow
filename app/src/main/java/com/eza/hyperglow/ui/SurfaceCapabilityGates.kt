@@ -13,7 +13,8 @@ import com.eza.hyperglow.root.capability.XiaomiCapability
 internal data class SurfaceCapabilityGates(
     val aodSurface: Boolean,
     val aodLifetime: Boolean,
-    val aodBrightnessOverride: Boolean,
+    val aodBrightness: Boolean,
+    val aodBrightnessBlockedByFullAod: Boolean,
     val aodPositionFollowing: Boolean,
     val raiseToAod: Boolean,
     val suppressStockAod: Boolean,
@@ -22,16 +23,19 @@ internal data class SurfaceCapabilityGates(
 )
 
 internal fun resolveSurfaceCapabilityGates(
-    report: StoredXiaomiCapabilityReport
+    report: StoredXiaomiCapabilityReport,
+    fullScreenAodActive: Boolean = false
 ): SurfaceCapabilityGates {
     val aodSurface = report.has(XiaomiCapability.AOD_SURFACE)
     val aodLifetime = report.has(XiaomiCapability.AOD_LIFETIME_GUARD)
+    val aodBrightnessBlockedByFullAod = aodLifetime && fullScreenAodActive
     return SurfaceCapabilityGates(
         aodSurface = aodSurface,
         aodLifetime = aodLifetime,
-        // Brightness override is scoped by the same Xiaomi doze lifetime seam. Samsung has no
-        // resolved brightness adapter, so its AOD_SURFACE report must not enable this control.
-        aodBrightnessOverride = aodLifetime,
+        // Brightness mode targets the Xiaomi standard-AOD doze adapter. Samsung has no resolved
+        // brightness adapter, and Xiaomi Full-screen AOD skips setDozeScreenBrightness entirely.
+        aodBrightness = aodLifetime && !fullScreenAodActive,
+        aodBrightnessBlockedByFullAod = aodBrightnessBlockedByFullAod,
         aodPositionFollowing = report.has(XiaomiCapability.AOD_POSITION_UPDATES),
         raiseToAod = report.has(XiaomiCapability.RAISE_TO_AOD),
         suppressStockAod = aodSurface,

@@ -5,7 +5,6 @@ on:
 
 permissions:
   contents: read
-  packages: read
 
 jobs:
   build:
@@ -29,8 +28,6 @@ jobs:
         run: chmod +x ./gradlew
 
       - name: Test and build debug APK
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain
 
       - name: Upload debug APK

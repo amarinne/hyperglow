@@ -897,6 +897,7 @@ internal object AodStateWireCodec {
         ) return false
         val styles = listOf(
             snapshot.burnInPattern,
+            snapshot.aodRotationMode,
             snapshot.weight,
             snapshot.textSizeMode,
             snapshot.secondaryMode,

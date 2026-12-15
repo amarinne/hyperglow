@@ -407,6 +407,83 @@ class LockscreenSurfaceControllerTest {
     }
 
     @Test
+    fun fullScreenCustomClockCandidateIsRejectedBeforeBottomSelection() {
+        assertEquals(0, validLockscreenClockBottomCandidate(0, 2670))
+        assertEquals(0, validLockscreenClockBottomCandidate(-10, 2670))
+        assertEquals(0, validLockscreenClockBottomCandidate(2670, 2670))
+        assertEquals(0, validLockscreenClockBottomCandidate(2800, 2670))
+        assertEquals(612, validLockscreenClockBottomCandidate(612, 2670))
+        assertEquals(
+            612,
+            preferredLockscreenClockBottom(
+                hostHeight = 2670,
+                preferred = validLockscreenClockBottomCandidate(2670, 2670),
+                fallbacks = listOf(
+                    validLockscreenClockBottomCandidate(2670, 2670),
+                    validLockscreenClockBottomCandidate(612, 2670)
+                )
+            )
+        )
+    }
+
+    @Test
+    fun hiddenNotificationStackDoesNotTriggerFailClosedOcclusion() {
+        assertTrue(shouldUseLockscreenNotificationGeometry(hasNotification = true, stackShown = true))
+        assertFalse(shouldUseLockscreenNotificationGeometry(hasNotification = true, stackShown = false))
+        assertFalse(shouldUseLockscreenNotificationGeometry(hasNotification = false, stackShown = true))
+        assertEquals(
+            LockscreenNotificationGeometry(null, null),
+            resolveLockscreenNotificationGeometry(
+                hasNotification = shouldUseLockscreenNotificationGeometry(true, stackShown = false),
+                current = null,
+                lastValid = LockscreenNotificationBounds(955, 1300),
+                hostHeight = 2670
+            )
+        )
+    }
+
+    @Test
+    fun aboveMediaPlanCarvesAroundNotificationsAndFallsBackBelowWhenSqueezed() {
+        val clean = planAboveMediaRegions(
+            rootWidth = 1080,
+            clockBottom = 500,
+            topMargin = 32,
+            mediaCardTop = 1200,
+            mediaCardGap = 24,
+            notificationGap = 16,
+            notificationBounds = null
+        )
+        assertFalse(clean.notificationAdjusted)
+        assertEquals(1, clean.regions.size)
+        assertEquals(532f, clean.regions.single().top, 0.01f)
+        assertEquals(1176f, clean.regions.single().bottom, 0.01f)
+
+        val split = planAboveMediaRegions(
+            rootWidth = 1080,
+            clockBottom = 500,
+            topMargin = 32,
+            mediaCardTop = 1200,
+            mediaCardGap = 24,
+            notificationGap = 16,
+            notificationBounds = LockscreenNotificationBounds(700, 900, left = 40, right = 1040)
+        )
+        assertTrue(split.notificationAdjusted)
+        assertEquals(2, split.regions.size)
+
+        val fallback = belowMediaFallbackRegion(
+            rootWidth = 1080,
+            rootHeight = 2400,
+            mediaCardTop = 550,
+            mediaCardBottom = 1000,
+            notificationGap = 16,
+            bottomReserve = 240,
+            notificationBounds = LockscreenNotificationBounds(600, 1200, left = 40, right = 1040)
+        )
+        assertEquals(1216f, fallback?.top ?: -1f, 0.01f)
+        assertEquals(2160f, fallback?.bottom ?: -1f, 0.01f)
+    }
+
+    @Test
     fun unknownNotificationContentDoesNotBypassFailClosedCaller() {
         val candidates = listOf(
             LockscreenNotificationCandidate("android.view.View", 500),

@@ -1,21 +1,13 @@
 .gradle/
 .idea/
-.understand-anything/
-.agents/
-.claude/
-.codex/
+.kotlin/
 
 local.properties
 **/build/
 artifacts/
-docs/private/
-research/
-
-AGENTS.md
-CLAUDE.md
-AI-DECLARATION.md
 
 *.apk
+*.aab
 *.iml
 *.jks
 *.keystore

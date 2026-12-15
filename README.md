@@ -48,7 +48,9 @@ APK from [Releases](https://github.com/amarinne/hyperglow/releases).
 
 ## Build
 
-JDK 21 and an Android SDK are required. No credentials or accounts are needed — every dependency
+JDK 21 and an Android SDK with platform `android-37.2` (API 37.2, `compileSdk = 37` /
+`compileSdkMinor = 2`) are required; Gradle downloads the platform automatically when `ANDROID_HOME`
+is writable and SDK licenses are accepted. No credentials or accounts are needed — every dependency
 resolves from Google's Maven repository and Maven Central.
 
 ```sh

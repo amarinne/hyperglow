@@ -8,6 +8,7 @@ import io.github.libxposed.api.XposedModule
 import org.luckypray.dexkit.query.FindClass
 import org.luckypray.dexkit.query.FindField
 import org.luckypray.dexkit.query.FindMethod
+import org.luckypray.dexkit.query.enums.StringMatchType
 import org.luckypray.dexkit.query.matchers.ClassMatcher
 import org.luckypray.dexkit.query.matchers.FieldMatcher
 import org.luckypray.dexkit.query.matchers.MethodMatcher
@@ -1137,6 +1138,34 @@ object SymbolResolver {
         } finally {
             dexKitNanos.add(System.nanoTime() - started)
         }
+    }
+
+    /**
+     * Read-only bounded class name scan for diagnostics (for example HyperOS 4 AOD host discovery
+     * when `com.miui.aod.AODView` is absent). Never loads matched classes.
+     */
+    fun classNamesContaining(
+        loader: ClassLoader,
+        needle: String,
+        limit: Int = 40
+    ): List<String> {
+        if (needle.isBlank() || limit <= 0) return emptyList()
+        val query = FindClass.create().matcher(
+            ClassMatcher.create().className(needle, StringMatchType.Contains, true)
+        )
+        return runCatching {
+            DexKitRuntime.withBridges(moduleApkPathProvider(), loader, hostContext) { acquired ->
+                val names = LinkedHashSet<String>(limit)
+                for (bridge in acquired.bridges) {
+                    val found = runCatching { bridge.findClassNames(query) }.getOrDefault(emptyList())
+                    for (name in found) {
+                        names.add(name)
+                        if (names.size >= limit) return@withBridges names.toList()
+                    }
+                }
+                names.toList()
+            }
+        }.getOrDefault(emptyList())
     }
 
     private fun logWarn(message: String, error: Throwable? = null) {

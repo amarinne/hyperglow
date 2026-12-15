@@ -75,8 +75,7 @@ data class CompiledCustomization(
     val lockscreenKeepAwake: Boolean = false,
     val raiseToAod: Boolean = false,
     val suppressLockscreenEditorLongPress: Boolean = false,
-    val aodBrightnessOverride: Boolean = false,
-    val aodBrightnessLevel: Int = 255
+    val aodBrightnessMode: String = AodBrightnessMode.DEFAULT.prefValue
 )
 
 @Serializable
@@ -135,8 +134,47 @@ const val MAX_LYRIC_TEXT_SIZE_PERCENT = 300
 const val DEFAULT_SONG_INFO_ARTIST_SIZE_PERCENT = 80
 const val MIN_SONG_INFO_ARTIST_SIZE_PERCENT = 40
 const val MAX_SONG_INFO_ARTIST_SIZE_PERCENT = 100
-const val MIN_AOD_BRIGHTNESS = 10
-const val MAX_AOD_BRIGHTNESS = 255
+
+/**
+ * Hardware AOD brightness policy applied on Xiaomi's doze adapter during active AOD lyrics.
+ *
+ * - [AUTO]: leave stock sensor requests unchanged.
+ * - [LOW]: send `1`, matching Xiaomi's stock dark-room request (5 nits on 14-bit panels).
+ * - [HIGH]: enforce `CommonUtils.BRIGHTNESS_ON` (60 nits on 14-bit panels, preserving the 10 s hold).
+ */
+enum class AodBrightnessMode(val prefValue: String) {
+    AUTO("auto"),
+    LOW("low"),
+    HIGH("high");
+
+    companion object {
+        val DEFAULT: AodBrightnessMode = HIGH
+
+        fun fromPrefValue(value: String?): AodBrightnessMode = when (value) {
+            AUTO.prefValue -> AUTO
+            LOW.prefValue -> LOW
+            HIGH.prefValue -> HIGH
+            else -> DEFAULT
+        }
+
+        /**
+         * Migrates retired vC279-vC281 keys (`override_brightness`, `aod_brightness`) to the
+         * actual hardware tiers on Xiaomi 14-bit panels (`1..15` -> Low, `16..255` -> High,
+         * disabled override -> High).
+         */
+        fun migrateLegacy(
+            overrideEnabled: Boolean?,
+            legacyLevel: Int?
+        ): AodBrightnessMode = when {
+            overrideEnabled != true -> HIGH
+            legacyLevel != null && legacyLevel <= LEGACY_LOW_AOD_BRIGHTNESS_MAX -> LOW
+            else -> HIGH
+        }
+    }
+}
+
+/** Upper raw integer bound that resolved to the 5-nit low tier on Xiaomi 14-bit panels. */
+internal const val LEGACY_LOW_AOD_BRIGHTNESS_MAX = 15
 
 /** Existing lockscreen scrim: charcoal at 217/255 opacity. */
 const val DEFAULT_CARD_COLOR = "charcoal"

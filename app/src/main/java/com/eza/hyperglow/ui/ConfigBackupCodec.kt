@@ -11,7 +11,10 @@ import com.eza.hyperglow.aod.normalizeAodCanvasPaddingPercent
 import com.eza.hyperglow.aod.normalizeAodLandscapeTextScale
 import com.eza.hyperglow.aod.normalizeAodRotationMode
 import com.eza.hyperglow.aod.normalizeAodRotationSettleMs
+import com.eza.hyperglow.aod.normalizeKeepAwakeDurationMs
+import com.eza.hyperglow.aod.normalizeNoLyricsBehavior
 import com.eza.hyperglow.aod.normalizeSongIntroDurationMs
+import com.eza.hyperglow.customization.AodBrightnessMode
 import com.eza.hyperglow.customization.CustomizationDocument
 import com.eza.hyperglow.customization.SceneCompiler
 import kotlinx.serialization.json.JsonObject
@@ -93,13 +96,11 @@ internal object ConfigBackupCodec {
             it.aodRotateWithDevice
         },
         BackupBooleanField(AodRenderPreferences.HIDE_LAUNCHER_ICON) { it.hideLauncherIcon },
-        BackupBooleanField(AodRenderPreferences.HIDE_FROM_RECENTS) { it.hideFromRecents },
-        BackupBooleanField(AodRenderPreferences.OVERRIDE_BRIGHTNESS) { it.aodBrightnessOverride }
+        BackupBooleanField(AodRenderPreferences.HIDE_FROM_RECENTS) { it.hideFromRecents }
     )
 
     internal val intFields = listOf(
-        BackupIntField(AodRenderPreferences.TEXT_SIZE_CUSTOM) { it.textSizeCustom },
-        BackupIntField(AodRenderPreferences.AOD_BRIGHTNESS) { it.aodBrightnessLevel }
+        BackupIntField(AodRenderPreferences.TEXT_SIZE_CUSTOM) { it.textSizeCustom }
     )
 
     internal val floatFields = listOf(
@@ -145,7 +146,9 @@ internal object ConfigBackupCodec {
         BackupStringField(AodRenderPreferences.ANIMATION) { it.animation },
         BackupStringField(AodRenderPreferences.GLOW) { it.glow },
         BackupStringField(AodRenderPreferences.BURN_IN_PATTERN) { it.burnInPattern },
-        BackupStringField(AodRenderPreferences.AOD_ROTATION_MODE) { it.aodRotationMode }
+        BackupStringField(AodRenderPreferences.AOD_ROTATION_MODE) { it.aodRotationMode },
+        BackupStringField(AodRenderPreferences.AOD_BRIGHTNESS_MODE) { it.aodBrightnessMode.prefValue },
+        BackupStringField(AodRenderPreferences.NO_LYRICS_BEHAVIOR) { it.noLyricsBehavior }
     )
 
     fun encode(preferences: AodRenderConfig, document: CustomizationDocument?): String {
@@ -225,7 +228,7 @@ internal object ConfigBackupCodec {
             keepAwakeUnsynced = stored.boolean(AodRenderPreferences.KEEP_AWAKE_UNSYNCED)
                 ?: DEFAULTS.keepAwakeUnsynced,
             keepAwakeDurationMs = stored.long(AodRenderPreferences.KEEP_AWAKE_DURATION_MS)
-                ?: DEFAULTS.keepAwakeDurationMs,
+                ?.let(::normalizeKeepAwakeDurationMs) ?: DEFAULTS.keepAwakeDurationMs,
             experimentalPositionFollowing = stored.boolean(
                 AodRenderPreferences.EXPERIMENTAL_POSITION_FOLLOWING
             ) ?: DEFAULTS.experimentalPositionFollowing,
@@ -252,13 +255,19 @@ internal object ConfigBackupCodec {
             ) ?: DEFAULTS.suppressStockAodContent,
             duetEnabled = stored.boolean(AodRenderPreferences.DUET_ENABLED)
                 ?: DEFAULTS.duetEnabled,
-            aodBrightnessOverride = stored.boolean(AodRenderPreferences.OVERRIDE_BRIGHTNESS)
-                ?: DEFAULTS.aodBrightnessOverride,
-            aodBrightnessLevel = (stored.int(AodRenderPreferences.AOD_BRIGHTNESS)
-                ?: DEFAULTS.aodBrightnessLevel).coerceIn(
-                com.eza.hyperglow.customization.MIN_AOD_BRIGHTNESS,
-                com.eza.hyperglow.customization.MAX_AOD_BRIGHTNESS
-            ),
+            aodBrightnessMode = stored.string(AodRenderPreferences.AOD_BRIGHTNESS_MODE)
+                ?.let(AodBrightnessMode::fromPrefValue)
+                ?: run {
+                    val legacyOverride = stored.boolean(AodRenderPreferences.OVERRIDE_BRIGHTNESS)
+                    val legacyLevel = stored.int(AodRenderPreferences.AOD_BRIGHTNESS)
+                    if (legacyOverride != null || legacyLevel != null) {
+                        AodBrightnessMode.migrateLegacy(legacyOverride, legacyLevel)
+                    } else {
+                        DEFAULTS.aodBrightnessMode
+                    }
+                },
+            noLyricsBehavior = stored.string(AodRenderPreferences.NO_LYRICS_BEHAVIOR)
+                ?.let(::normalizeNoLyricsBehavior) ?: DEFAULTS.noLyricsBehavior,
             aodRotateWithDevice = stored.boolean(AodRenderPreferences.AOD_ROTATE_WITH_DEVICE)
                 ?: DEFAULTS.aodRotateWithDevice,
             aodRotationMode = stored.string(AodRenderPreferences.AOD_ROTATION_MODE)

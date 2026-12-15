@@ -29,16 +29,29 @@ val signingKeystoreFile = providers.environmentVariable("SIGNING_KEYSTORE_FILE")
 val signingStorePassword = providers.environmentVariable("SIGNING_STORE_PASSWORD").orNull
 val signingKeyAlias = providers.environmentVariable("SIGNING_KEY_ALIAS").orNull
 val signingKeyPassword = providers.environmentVariable("SIGNING_KEY_PASSWORD").orNull
-val releaseSigningConfigured = listOf(
-    signingKeystoreFile,
-    signingStorePassword,
-    signingKeyAlias,
-    signingKeyPassword
-).all { !it.isNullOrBlank() }
+val signingEnvValues = listOf(
+    "SIGNING_KEYSTORE_FILE" to signingKeystoreFile,
+    "SIGNING_STORE_PASSWORD" to signingStorePassword,
+    "SIGNING_KEY_ALIAS" to signingKeyAlias,
+    "SIGNING_KEY_PASSWORD" to signingKeyPassword
+)
+val anySigningEnvConfigured = signingEnvValues.any { !it.second.isNullOrBlank() }
+val releaseSigningConfigured = signingEnvValues.all { !it.second.isNullOrBlank() }
+if (anySigningEnvConfigured) {
+    val missing = signingEnvValues.filter { it.second.isNullOrBlank() }.map { it.first }
+    require(releaseSigningConfigured) {
+        "Incomplete release signing environment; missing: ${missing.joinToString(", ")}"
+    }
+    val keystoreFile = file(requireNotNull(signingKeystoreFile))
+    require(keystoreFile.isFile) {
+        "SIGNING_KEYSTORE_FILE does not exist or is not a file: ${keystoreFile.path}"
+    }
+}
 
 android {
     namespace = "com.eza.hyperglow"
     compileSdk = 37
+    compileSdkMinor = 2
 
     defaultConfig {
         applicationId = "com.eza.hyperglow"
@@ -46,8 +59,8 @@ android {
         // plugin seam this module hooks. Nothing in the module needs API 33.
         minSdk = 31
         targetSdk = 37
-        versionCode = 279
-        versionName = "0.4"
+        versionCode = 285
+        versionName = "0.4.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField(
             "String",
@@ -91,8 +104,8 @@ android {
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
     }
 
     buildFeatures {
@@ -110,12 +123,11 @@ dependencies {
     implementation("androidx.compose.animation:animation")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
-    implementation("top.yukonga.miuix.kmp:miuix-ui-android:0.9.3")
-    implementation("top.yukonga.miuix.kmp:miuix-icons-android:0.9.3")
-    implementation("top.yukonga.miuix.kmp:miuix-preference-android:0.9.3")
+    implementation("top.yukonga.miuix.kmp:miuix-ui-android:0.9.5-rc05")
+    implementation("top.yukonga.miuix.kmp:miuix-preference-android:0.9.5-rc05")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3")
-    implementation("org.luckypray:dexkit:2.2.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.10.0")
+    implementation("org.luckypray:dexkit:2.3.1")
     compileOnly("io.github.libxposed:api:102.0.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")

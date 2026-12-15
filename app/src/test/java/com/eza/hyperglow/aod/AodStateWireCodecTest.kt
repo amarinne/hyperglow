@@ -679,6 +679,62 @@ class AodStateWireCodecTest {
         assertArrayEquals(first, second)
     }
 
+    @Test
+    fun aodRotationModeIsCountedInEncodeUtf8Budget() {
+        val base = snapshotValue(
+            original = "a".repeat(500),
+            romanized = "b".repeat(500),
+            translated = "c".repeat(500),
+            metadata = "d".repeat(200)
+        ).copy(aodRotationMode = AOD_ROTATION_MODE_LANDSCAPE)
+        val styleBytes = listOf(
+            base.burnInPattern,
+            base.aodRotationMode,
+            base.weight,
+            base.textSizeMode,
+            base.secondaryMode,
+            base.animationMode,
+            base.glowMode,
+            base.motionMode,
+            base.lineSyncFillMode,
+            base.overflowMode,
+            base.transitionMode,
+            base.fontFamily,
+            base.alignmentMode,
+            base.metadataAnchor,
+            base.metadataLayout
+        ).sumOf { it.toByteArray(Charsets.UTF_8).size }
+        val fixedBytes = 500 * 3 + 200 + styleBytes
+        val remaining = AodStateWireLimits.MAX_AGGREGATE_TEXT_UTF8_BYTES - fixedBytes
+        val words = ArrayList<AodStateWireWord>()
+        var left = remaining
+        while (left > 0) {
+            val textChunk = minOf(left, AodStateWireLimits.MAX_LYRIC_CHARS)
+            left -= textChunk
+            val romChunk = minOf(left, AodStateWireLimits.MAX_LYRIC_CHARS)
+            left -= romChunk
+            words += AodStateWireWord(
+                "w".repeat(textChunk),
+                "r".repeat(romChunk),
+                10L,
+                20L,
+                false,
+                -1,
+                -1
+            )
+        }
+        val exact = snapshotMessage(value = base.copy(words = words))
+        val encoded = requireNotNull(AodStateWireCodec.encode(exact))
+        assertEquals(exact, AodStateWireCodec.decode(encoded))
+
+        val oneOver = snapshotMessage(
+            value = base.copy(
+                words = words + AodStateWireWord("x", "", 10L, 20L, false, -1, -1)
+            )
+        )
+        assertNull(AodStateWireCodec.encode(oneOver))
+    }
+
     private fun snapshotMessage(
         value: AodStateWireSnapshot = snapshotValue()
     ) = AodStateWireMessage.Snapshot(

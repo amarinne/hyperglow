@@ -1,9 +1,11 @@
 package com.eza.hyperglow.root.xiaomi
 
 import android.app.Application
+import com.eza.hyperglow.customization.AodBrightnessMode
 import com.eza.hyperglow.root.platform.HostCapabilityRegistry
 import com.eza.hyperglow.root.platform.HookLogger
 import com.eza.hyperglow.root.platform.SystemUiOemHost
+import com.eza.hyperglow.root.projection.SystemUiLyricProjection
 import com.eza.hyperglow.root.projection.SystemUiLyricProjectionRuntime
 import com.eza.hyperglow.root.symbols.SymbolResolver
 import com.eza.hyperglow.root.xiaomi.aod.AodPositionHook
@@ -112,6 +114,7 @@ internal object XiaomiHostModule : SystemUiOemHost {
                 cfg?.suppressLockscreenEditorLongPress == true
             )
         }
+        registerAodBrightnessObserver(SystemUiLyricProjectionRuntime.projection)
         SystemUiLyricProjectionRuntime.projection.attach(AodPowerCoordinator, application)
         HookLogger.bootstrap(TAG, "systemui_power_subscriber_attached")
     }
@@ -121,5 +124,14 @@ internal object XiaomiHostModule : SystemUiOemHost {
     override fun prepareHotReload() {
         AodLifetimeController.cancelPendingForReload()
         AodBrightnessController.cancelPendingForReload()
+    }
+}
+
+internal fun registerAodBrightnessObserver(
+    projection: SystemUiLyricProjection,
+    applyMode: (AodBrightnessMode) -> Unit = AodBrightnessController::setBrightnessMode
+) {
+    projection.registerConfigurationObserver("aod-brightness") { cfg ->
+        applyMode(AodBrightnessMode.fromPrefValue(cfg?.aodBrightnessMode))
     }
 }

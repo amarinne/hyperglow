@@ -2,6 +2,7 @@ package com.eza.hyperglow.aod
 
 import android.content.Context
 import com.eza.hyperglow.BuildConfig
+import com.eza.hyperglow.customization.AodBrightnessMode
 import com.eza.hyperglow.customization.CompiledCustomization
 import com.eza.hyperglow.customization.CustomizationDocument
 import com.eza.hyperglow.customization.SceneCompiler
@@ -34,8 +35,7 @@ internal object RuntimeCustomization {
             lockscreenKeepAwake = preferences.lockscreenKeepAwake,
             raiseToAod = preferences.raiseToAod,
             suppressLockscreenEditorLongPress = preferences.suppressLockscreenEditorLongPress,
-            aodBrightnessOverride = preferences.aodBrightnessOverride,
-            aodBrightnessLevel = preferences.aodBrightnessLevel
+            aodBrightnessMode = preferences.aodBrightnessMode
         )
     }
 
@@ -46,8 +46,7 @@ internal object RuntimeCustomization {
         lockscreenKeepAwake: Boolean = false,
         raiseToAod: Boolean = false,
         suppressLockscreenEditorLongPress: Boolean = false,
-        aodBrightnessOverride: Boolean = false,
-        aodBrightnessLevel: Int = 255
+        aodBrightnessMode: AodBrightnessMode = AodBrightnessMode.DEFAULT
     ): CompiledCustomization = withDiagnosticLogging(
         SceneCompiler.compile(document),
         diagnosticLogging,
@@ -55,8 +54,7 @@ internal object RuntimeCustomization {
         lockscreenKeepAwake = lockscreenKeepAwake,
         raiseToAod = raiseToAod,
         suppressLockscreenEditorLongPress = suppressLockscreenEditorLongPress,
-        aodBrightnessOverride = aodBrightnessOverride,
-        aodBrightnessLevel = aodBrightnessLevel
+        aodBrightnessMode = aodBrightnessMode
     )
 
     internal fun withDiagnosticLogging(
@@ -68,8 +66,8 @@ internal object RuntimeCustomization {
         raiseToAod: Boolean = configuration.raiseToAod,
         suppressLockscreenEditorLongPress: Boolean =
             configuration.suppressLockscreenEditorLongPress,
-        aodBrightnessOverride: Boolean = configuration.aodBrightnessOverride,
-        aodBrightnessLevel: Int = configuration.aodBrightnessLevel
+        aodBrightnessMode: AodBrightnessMode =
+            AodBrightnessMode.fromPrefValue(configuration.aodBrightnessMode)
     ): CompiledCustomization = requireNotNull(
         SceneCompiler.finalizeCompiled(
             configuration.copy(
@@ -83,8 +81,7 @@ internal object RuntimeCustomization {
                 lockscreenKeepAwake = lockscreenKeepAwake,
                 raiseToAod = raiseToAod,
                 suppressLockscreenEditorLongPress = suppressLockscreenEditorLongPress,
-                aodBrightnessOverride = aodBrightnessOverride,
-                aodBrightnessLevel = aodBrightnessLevel.coerceIn(10, 255)
+                aodBrightnessMode = aodBrightnessMode.prefValue
             )
         )
     )

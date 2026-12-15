@@ -226,6 +226,8 @@ object SceneCompiler {
     private val AOD_WIDGETS = setOf("lyrics", "metadata")
     private val ANCHORS = setOf(
         "below_stock_clock",
+        "above_media",
+        "below_media",
         "screen_center",
         "screen_top_safe",
         "screen_bottom_safe",

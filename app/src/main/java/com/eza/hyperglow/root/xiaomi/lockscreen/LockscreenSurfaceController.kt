@@ -70,6 +70,7 @@ private class AdaptiveLyricCardBackgroundView(context: android.content.Context) 
     }
     private val rect = RectF()
     private val density = resources.displayMetrics.density
+    private val nativeBlur = NativeBlurSurface(this)
     private var lyricCanvas: AodLyricCanvasView? = null
     private var progress: View? = null
     private var cardEnabled = false
@@ -85,6 +86,7 @@ private class AdaptiveLyricCardBackgroundView(context: android.content.Context) 
         if (cardEnabled == enabled) return
         cardEnabled = enabled
         visibility = if (enabled) VISIBLE else GONE
+        if (!enabled) nativeBlur.hide()
         invalidate()
     }
 
@@ -95,11 +97,33 @@ private class AdaptiveLyricCardBackgroundView(context: android.content.Context) 
         invalidate()
     }
 
+    fun hideBlur() {
+        nativeBlur.hide()
+    }
+
+    fun releaseBlur() {
+        nativeBlur.release()
+    }
+
+    override fun onDetachedFromWindow() {
+        nativeBlur.release()
+        super.onDetachedFromWindow()
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (!cardEnabled) return
-        val lyric = lyricCanvas ?: return
-        val content = lyric.visibleContentVerticalBounds() ?: return
+        if (!cardEnabled) {
+            nativeBlur.hide()
+            return
+        }
+        val lyric = lyricCanvas ?: run {
+            nativeBlur.hide()
+            return
+        }
+        val content = lyric.visibleContentVerticalBounds() ?: run {
+            nativeBlur.hide()
+            return
+        }
         val padding = CARD_VERTICAL_PADDING_DP * density
         val top = (lyric.top + content.top - padding).coerceAtLeast(0f)
         var bottom = lyric.top + content.bottom + padding
@@ -107,9 +131,13 @@ private class AdaptiveLyricCardBackgroundView(context: android.content.Context) 
             bottom = maxOf(bottom, it.bottom + padding)
         }
         bottom = bottom.coerceAtMost(height.toFloat())
-        if (bottom <= top) return
+        if (bottom <= top) {
+            nativeBlur.hide()
+            return
+        }
         rect.set(0f, top, width.toFloat(), bottom)
         val radius = CARD_CORNER_RADIUS_DP * density
+        nativeBlur.update(rect, radius, NATIVE_BLUR_RADIUS_DP * density)
         canvas.drawRoundRect(rect, radius, radius, paint)
     }
 }
@@ -461,7 +489,7 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
         val visibilityInputs = LockscreenVisibilityInputs(
             featureEnabled = true,
             supported = supported,
-            defaultTheme = readBoolean(controller, "isDefaultTheme", false),
+            defaultTheme = readBoolean(controller, "isDefaultTheme", true),
             primaryDisplay = host.display?.displayId == Display.DEFAULT_DISPLAY,
             keyguardShowing = readBoolean(controller, "keyguardVisibility", false),
             bouncerShowing = isSecurityOrEditorObscured(controller),
@@ -523,9 +551,25 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
             progressView?.stop()
         }
         if (!visible) {
+            LyricReserveState.clear()
+            cardBackgroundView?.hideBlur()
             canvas.stop()
             progressView?.stop()
         } else {
+            val mediaOffsets = layoutResult?.takeIf {
+                it.mediaHeaderOffsetPx != 0 || it.notificationOffsetPx != 0
+            }
+            if (mediaOffsets != null) {
+                val pair = findMediaHeaderAndStack(controller)
+                LyricReserveState.update(
+                    stack = pair?.first,
+                    header = pair?.second,
+                    headerOffsetPx = mediaOffsets.mediaHeaderOffsetPx,
+                    childOffsetPx = mediaOffsets.notificationOffsetPx
+                )
+            } else {
+                LyricReserveState.clear()
+            }
             val renderContent = eligibleSnapshot.renderContent()
             val renderProfile = layoutResult!!.profile
             if (!wasVisible || renderContent != lastRenderContent ||
@@ -564,7 +608,9 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
         }
         val density = host.resources.displayMetrics.density
         val margin = (TOP_MARGIN_DP * density).roundToInt()
+        val mediaCardGap = (MEDIA_CARD_GAP_DP * density).roundToInt()
         val notificationGap = (NOTIFICATION_GAP_DP * density).roundToInt()
+        val bottomReserve = (BOTTOM_RESERVE_DP * density).roundToInt()
         val clockBottom = resolveClockBottom(controller, host)
         val notificationBounds = resolveNotificationBounds(controller, host)
         val profile = currentLockscreenProfile()
@@ -573,29 +619,139 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
             return null
         }
         val avoidsNotifications = profile.collisionPolicy == "avoid"
-        val freeRegion = if (avoidsNotifications) {
-            lockscreenCardRegionAfterNotifications(
+        val aboveMedia = profile.anchor == "above_media"
+        val belowMedia = profile.anchor == "below_media"
+        val mediaBounds = if (aboveMedia || belowMedia) {
+            findMediaHeaderAndStack(controller)?.let { (stack, header) ->
+                resolveMediaHeaderBounds(host, stack, header)
+            }
+        } else {
+            null
+        }
+        val fontScale = host.resources.displayMetrics.scaledDensity / density.coerceAtLeast(0.1f)
+        val estimatedSceneHeightPx = minOf(
+            host.height * profile.maxHeightFraction,
+            estimatedLockscreenSceneHeight(profile, density, fontScale, snapshot)
+        ).roundToInt().coerceAtLeast(minHeight(host))
+        val abovePlan = if (aboveMedia && mediaBounds != null) {
+            planAboveMediaRegions(
+                rootWidth = host.width,
+                clockBottom = clockBottom,
+                topMargin = margin,
+                mediaCardTop = mediaBounds.top,
+                mediaCardGap = mediaCardGap,
+                notificationGap = notificationGap,
+                notificationBounds = notificationBounds.takeIf { avoidsNotifications }
+            )
+        } else {
+            null
+        }
+        val minimumSceneHeightPx = minHeight(host).toFloat()
+        val notificationAdjusted = abovePlan?.notificationAdjusted == true
+        val notificationAdjustedRegion = if (notificationAdjusted) {
+            abovePlan?.regions
+                ?.filter { it.height >= minimumSceneHeightPx }
+                ?.maxByOrNull { it.height }
+        } else {
+            null
+        }
+        val clockAnchorValid = mediaBounds == null || clockBottom in 1 until mediaBounds.top
+        val aboveShiftPx = if (clockAnchorValid && !notificationAdjusted && aboveMedia &&
+            mediaBounds != null
+        ) {
+            val requested = estimatedSceneHeightPx + mediaCardGap
+            val available = (mediaBounds.top - (clockBottom + margin) -
+                mediaCardGap - estimatedSceneHeightPx).coerceAtLeast(0)
+            minOf(requested, available)
+        } else {
+            0
+        }
+        val pinnedBelowMedia = belowMedia && mediaBounds != null
+        val belowShiftPx = if (pinnedBelowMedia && mediaBounds != null) {
+            val requested = estimatedSceneHeightPx + mediaCardGap
+            val available = (mediaBounds.top - (clockBottom + margin)).coerceAtLeast(0)
+            minOf(requested, available)
+        } else {
+            0
+        }
+        val shiftedMediaTop = if (!notificationAdjusted && aboveMedia && mediaBounds != null) {
+            (mediaBounds.top - aboveShiftPx).coerceAtLeast(clockBottom + margin)
+        } else {
+            null
+        }
+        val aboveRegion = notificationAdjustedRegion ?: shiftedMediaTop?.let { mediaTop ->
+            PlacementRect(
+                0f,
+                (clockBottom + margin).toFloat(),
+                host.width.toFloat(),
+                (mediaTop - mediaCardGap).coerceAtLeast(clockBottom + margin).toFloat()
+            )
+        }?.takeIf { it.height >= minimumSceneHeightPx }
+        val belowFallbackRegion = if (aboveMedia && aboveRegion == null && mediaBounds != null) {
+            belowMediaFallbackRegion(
+                rootWidth = host.width,
+                rootHeight = host.height,
+                mediaCardTop = mediaBounds.top,
+                mediaCardBottom = mediaBounds.bottom,
+                notificationGap = notificationGap,
+                bottomReserve = bottomReserve,
+                notificationBounds = notificationBounds.takeIf { avoidsNotifications }
+            )?.takeIf { it.height >= minimumSceneHeightPx }
+        } else {
+            null
+        }
+        if (aboveMedia && mediaBounds != null && aboveRegion == null && belowFallbackRegion == null) {
+            layoutDiagnostic =
+                "above-media-squeezed host=${host.width}x${host.height} clock=$clockBottom " +
+                "media=$mediaBounds notification=${notificationBounds ?: "none"}"
+            return null
+        }
+        val freeRegion = when {
+            aboveRegion != null -> aboveRegion
+            belowFallbackRegion != null -> belowFallbackRegion
+            pinnedBelowMedia && mediaBounds != null -> {
+                val top = (mediaBounds.bottom - belowShiftPx + mediaCardGap)
+                    .coerceIn(0, host.height)
+                PlacementRect(
+                    0f,
+                    top.toFloat(),
+                    host.width.toFloat(),
+                    (host.height - bottomReserve).coerceAtLeast(top).toFloat()
+                )
+            }
+            avoidsNotifications -> lockscreenCardRegionAfterNotifications(
                 host.width,
                 host.height,
                 clockBottom,
                 margin,
                 notificationGap,
-                (BOTTOM_RESERVE_DP * density).roundToInt(),
+                bottomReserve,
                 notificationBounds
             )
-        } else {
-            largestLockscreenFreeRegion(
+            else -> largestLockscreenFreeRegion(
                 host.width,
                 host.height,
                 clockBottom,
                 margin,
-                (BOTTOM_RESERVE_DP * density).roundToInt(),
+                bottomReserve,
                 notificationBounds
             )
         }
-        val fontScale = host.resources.displayMetrics.scaledDensity / density.coerceAtLeast(0.1f)
+        val usesAboveMediaAnchor = aboveMedia && aboveRegion != null
+        val usesBelowMediaFallback = aboveRegion == null && belowFallbackRegion != null
+        val effectiveProfile = when {
+            usesAboveMediaAnchor -> profile.copy(
+                anchor = "screen_bottom_safe",
+                collisionPolicy = "overlap"
+            )
+            usesBelowMediaFallback || pinnedBelowMedia -> profile.copy(
+                anchor = "below_stock_clock",
+                collisionPolicy = "avoid"
+            )
+            else -> profile
+        }
         val placement = resolveLockscreenScenePlacement(
-            profile, freeRegion, host.height, density, fontScale, snapshot
+            effectiveProfile, freeRegion, host.height, density, fontScale, snapshot
         )
         val placed = placement.contentRect ?: run {
             layoutDiagnostic =
@@ -624,8 +780,20 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
             layoutDiagnostic = "invalid-rect=$rect"
             return null
         }
+        val mediaHeaderOffsetPx = when {
+            usesAboveMediaAnchor -> -aboveShiftPx
+            pinnedBelowMedia -> -belowShiftPx
+            else -> 0
+        }
+        val notificationOffsetPx = when {
+            usesAboveMediaAnchor -> -aboveShiftPx
+            pinnedBelowMedia -> -belowShiftPx + mediaCardGap + rect.height + notificationGap
+            else -> 0
+        }
         layoutDiagnostic =
-            "rect=$rect clock=$clockBottom notification=${notificationBounds ?: "none"} " +
+            "rect=$rect clock=$clockBottom media=${mediaBounds ?: "none"} " +
+            "anchor=${profile.anchor} headerOffset=$mediaHeaderOffsetPx " +
+            "childOffset=$notificationOffsetPx notification=${notificationBounds ?: "none"} " +
             "free=$freeRegion"
         val progressEnabled = "media_progress" in visibleTypes
         val progressHeight = if (progressEnabled) (PROGRESS_HEIGHT_DP * density).roundToInt() else 0
@@ -649,7 +817,13 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
                 verticalInset + lyricHeight + progressGap
             )
         }
-        return LockscreenLayoutResult(rect, renderProfile, progressEnabled)
+        return LockscreenLayoutResult(
+            rect = rect,
+            profile = renderProfile,
+            progressVisible = progressEnabled,
+            mediaHeaderOffsetPx = mediaHeaderOffsetPx,
+            notificationOffsetPx = notificationOffsetPx
+        )
     }
 
     private fun applyFrameLayoutGeometry(
@@ -679,9 +853,15 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
 
     private fun resolveClockBottom(controller: Any, host: ViewGroup): Int {
         val injector = readHierarchyField(controller, "keyguardClockInjector")
-        val preferred = invokeNoArgInt(injector, "getClockBottom")
+        val preferred = validLockscreenClockBottomCandidate(
+            invokeNoArgInt(injector, "getClockBottom"),
+            host.height
+        )
         val clockView = readHierarchyField(injector, "keyguardClockView") as? View
-        val direct = invokeNoArgInt(clockView, "getClockBottom")
+        val direct = validLockscreenClockBottomCandidate(
+            invokeNoArgInt(clockView, "getClockBottom"),
+            host.height
+        )
         val root = rootRef.get() ?: host
         val clockContainer = root.findViewById<View>(
             root.resources.getIdentifier(
@@ -702,9 +882,12 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
             preferred,
             listOf(
                 direct,
-                visibleBottomInHost(host, clockView),
-                visibleBottomInHost(host, clockContainer),
-                visibleBottomInHost(host, foregroundClockContainer)
+                validLockscreenClockBottomCandidate(visibleBottomInHost(host, clockView), host.height),
+                validLockscreenClockBottomCandidate(visibleBottomInHost(host, clockContainer), host.height),
+                validLockscreenClockBottomCandidate(
+                    visibleBottomInHost(host, foregroundClockContainer),
+                    host.height
+                )
             )
         )
     }
@@ -719,11 +902,17 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
         } else {
             null
         }
+        val effectiveHasNotification = shouldUseLockscreenNotificationGeometry(
+            hasNotification = hasNotification,
+            stackShown = notification?.isShown ?: true
+        )
         val traceDue = HookLogger.traceEnabled &&
             SystemClock.elapsedRealtime() - lastNotificationTraceAt >=
             NOTIFICATION_TRACE_INTERVAL_MS
         val childTraces = if (traceDue) ArrayList<String>(4) else null
-        val current = if (notification != null && notification.visibility != View.GONE) {
+        val current = if (effectiveHasNotification && notification != null &&
+            notification.visibility != View.GONE
+        ) {
             val stackPosition = stableLayoutPositionInHost(host, notification)
             val linkageActive = sceneRole == LinkageSceneRole.TRANSITION_SOURCE ||
                 sceneRole == LinkageSceneRole.TRANSITION_TARGET
@@ -771,7 +960,7 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
             deadBandPx
         )
         val geometry = resolveLockscreenNotificationGeometry(
-            hasNotification,
+            effectiveHasNotification,
             stabilizedCurrent,
             lastNotificationBounds,
             host.height
@@ -1082,6 +1271,8 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
     }
 
     private fun hideSurface() {
+        LyricReserveState.clear()
+        cardBackgroundView?.hideBlur()
         surface?.keepScreenOn = false
         surface?.visibility = View.GONE
         sceneCard?.visibility = View.GONE
@@ -1094,6 +1285,8 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
 
     private fun detachCurrent() {
         attachmentGeneration++
+        LyricReserveState.clear()
+        cardBackgroundView?.releaseBlur()
         cancelPendingRefresh()
         setNotificationMotionView(null)
         clearReverseAnchorGate()
@@ -1256,6 +1449,49 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
             ) return true
         }
         return false
+    }
+
+    private fun findMediaHeaderAndStack(controller: Any?): Pair<ViewGroup, View>? {
+        controller ?: return null
+        val stack = readHierarchyField(controller, "notificationStackScrollLayout") as? ViewGroup
+            ?: return null
+        for (index in 0 until stack.childCount) {
+            val child = stack.getChildAt(index)
+            if (notificationContentClassName(child)?.substringAfterLast('.') ==
+                "MiuiMediaHeaderView" && child.visibility == View.VISIBLE &&
+                child.alpha > MIN_VISIBLE_ALPHA
+            ) return stack to child
+        }
+        return null
+    }
+
+    private fun resolveMediaHeaderBounds(
+        host: ViewGroup,
+        stack: ViewGroup,
+        header: View
+    ): LockscreenNotificationBounds? {
+        val stackPosition = stableLayoutPositionInHost(host, stack) ?: return null
+        val clip = header.clipBounds?.let {
+            LockscreenNotificationClipBounds(it.left, it.top, it.right, it.bottom)
+        }
+        val candidate = lockscreenNotificationCandidateFromLayout(
+            className = "MiuiMediaHeaderView",
+            stackLeft = stackPosition.first - stack.scrollX,
+            stackTop = stackPosition.second - stack.scrollY,
+            childX = header.x,
+            childY = header.y,
+            layoutWidth = header.width,
+            layoutHeight = header.height,
+            actualHeight = invokePublicNoArgInt(header, "getActualHeight"),
+            clipTopAmount = invokePublicNoArgInt(header, "getClipTopAmount"),
+            clipBottomAmount = invokePublicNoArgInt(header, "getClipBottomAmount"),
+            clipBounds = clip
+        ) ?: return null
+        val appliedOffset = LyricReserveState.currentHeaderOffsetPx()
+        val top = (candidate.top - appliedOffset).coerceIn(0, host.height)
+        val bottom = (candidate.bottom - appliedOffset).coerceIn(top, host.height)
+        if (bottom <= top) return null
+        return LockscreenNotificationBounds(top, bottom, candidate.left, candidate.right)
     }
 
     private fun isStockMediaPlayerVisible(controller: Any?): Boolean {

@@ -3,11 +3,8 @@ package com.eza.hyperglow.aod
 import android.content.Context
 import android.content.SharedPreferences
 import com.eza.hyperglow.aod.AodRenderConfig.Companion.DEFAULTS
-import com.eza.hyperglow.customization.MAX_AOD_BRIGHTNESS
-import com.eza.hyperglow.customization.MIN_AOD_BRIGHTNESS
+import com.eza.hyperglow.customization.AodBrightnessMode
 import com.eza.hyperglow.customization.normalizePauseLingerMs
-
-internal const val DEFAULT_AOD_BRIGHTNESS = MAX_AOD_BRIGHTNESS
 
 data class AodRenderConfig(
     val aodEnabled: Boolean = true,
@@ -52,10 +49,10 @@ data class AodRenderConfig(
     val hideLauncherIcon: Boolean = false,
     val hideFromRecents: Boolean = false,
     val duetEnabled: Boolean = true,
-    /** Applies the configured raw brightness only during the eligible AOD lyric guard. */
-    val aodBrightnessOverride: Boolean = false,
-    /** Xiaomi's raw doze brightness scale, bounded to the HTML/API range 10..255. */
-    val aodBrightnessLevel: Int = DEFAULT_AOD_BRIGHTNESS
+    /** Hardware AOD brightness policy during the eligible Xiaomi AOD lyric guard. */
+    val aodBrightnessMode: AodBrightnessMode = AodBrightnessMode.DEFAULT,
+    /** What to render when a track has no timed lyrics or is instrumental. */
+    val noLyricsBehavior: String = NO_LYRICS_BEHAVIOR_KEEP
 ) {
     companion object {
         /**
@@ -192,9 +189,24 @@ internal fun normalizeAodBurnInInterval(value: Long): Long = when {
     else -> 300_000L
 }
 
-internal fun normalizeKeepAwakeDurationMs(value: Long): Long = when (value) {
-    300_000L, 600_000L, 1_800_000L, 3_600_000L, 7_200_000L -> value
+internal const val MIN_CUSTOM_KEEP_AWAKE_MS = 60_000L
+internal const val MAX_CUSTOM_KEEP_AWAKE_MS = 1_440L * 60_000L
+
+internal fun normalizeKeepAwakeDurationMs(value: Long): Long = when {
+    value < 0L -> -1L
+    value in MIN_CUSTOM_KEEP_AWAKE_MS..MAX_CUSTOM_KEEP_AWAKE_MS ->
+        (value / 60_000L) * 60_000L
     else -> -1L
+}
+
+internal const val NO_LYRICS_BEHAVIOR_KEEP = "keep"
+internal const val NO_LYRICS_BEHAVIOR_MUSIC_INFO = "music_info"
+internal const val NO_LYRICS_BEHAVIOR_RESTORE_DEFAULT = "restore_default"
+
+internal fun normalizeNoLyricsBehavior(value: String?): String = when (value) {
+    NO_LYRICS_BEHAVIOR_MUSIC_INFO -> NO_LYRICS_BEHAVIOR_MUSIC_INFO
+    NO_LYRICS_BEHAVIOR_RESTORE_DEFAULT -> NO_LYRICS_BEHAVIOR_RESTORE_DEFAULT
+    else -> NO_LYRICS_BEHAVIOR_KEEP
 }
 
 object AodRenderPreferences {
@@ -244,6 +256,9 @@ object AodRenderPreferences {
     const val HIDE_LAUNCHER_ICON = "hide_launcher_icon"
     const val HIDE_FROM_RECENTS = "hide_from_recents"
     const val DUET_ENABLED = "duet_enabled"
+    const val AOD_BRIGHTNESS_MODE = "aod_brightness_mode"
+    const val NO_LYRICS_BEHAVIOR = "no_lyrics_behavior"
+    /** Retired vC279-vC281 keys retained only for one-time migration and legacy backup import. */
     const val OVERRIDE_BRIGHTNESS = "override_brightness"
     const val AOD_BRIGHTNESS = "aod_brightness"
 
@@ -266,6 +281,40 @@ object AodRenderPreferences {
             legacyPaddingDpToPercent(prefs.safeInt(AOD_CANVAS_PADDING_DP, 8))
         }
     )
+
+    internal fun migratedAodBrightnessMode(prefs: SharedPreferences): AodBrightnessMode {
+        val hasLegacy = prefs.contains(OVERRIDE_BRIGHTNESS) || prefs.contains(AOD_BRIGHTNESS)
+        if (prefs.contains(AOD_BRIGHTNESS_MODE)) {
+            val mode = AodBrightnessMode.fromPrefValue(prefs.safeString(AOD_BRIGHTNESS_MODE, null))
+            if (hasLegacy) {
+                prefs.edit()
+                    .remove(OVERRIDE_BRIGHTNESS)
+                    .remove(AOD_BRIGHTNESS)
+                    .apply()
+            }
+            return mode
+        }
+        if (hasLegacy) {
+            val overrideEnabled = if (prefs.contains(OVERRIDE_BRIGHTNESS)) {
+                prefs.safeBoolean(OVERRIDE_BRIGHTNESS, false)
+            } else {
+                null
+            }
+            val legacyLevel = if (prefs.contains(AOD_BRIGHTNESS)) {
+                prefs.safeInt(AOD_BRIGHTNESS, 255)
+            } else {
+                null
+            }
+            val migrated = AodBrightnessMode.migrateLegacy(overrideEnabled, legacyLevel)
+            prefs.edit()
+                .putString(AOD_BRIGHTNESS_MODE, migrated.prefValue)
+                .remove(OVERRIDE_BRIGHTNESS)
+                .remove(AOD_BRIGHTNESS)
+                .apply()
+            return migrated
+        }
+        return DEFAULTS.aodBrightnessMode
+    }
 
     // SharedPreferences throws ClassCastException when an older/imported value has the wrong
     // primitive type. Treat malformed entries as missing so a bad setting cannot crash startup.
@@ -392,11 +441,8 @@ object AodRenderPreferences {
             prefs.safeBoolean(HIDE_LAUNCHER_ICON, DEFAULTS.hideLauncherIcon),
             prefs.safeBoolean(HIDE_FROM_RECENTS, DEFAULTS.hideFromRecents),
             prefs.safeBoolean(DUET_ENABLED, DEFAULTS.duetEnabled),
-            prefs.safeBoolean(OVERRIDE_BRIGHTNESS, DEFAULTS.aodBrightnessOverride),
-            prefs.safeInt(AOD_BRIGHTNESS, DEFAULTS.aodBrightnessLevel).coerceIn(
-                MIN_AOD_BRIGHTNESS,
-                MAX_AOD_BRIGHTNESS
-            )
+            migratedAodBrightnessMode(prefs),
+            normalizeNoLyricsBehavior(prefs.safeString(NO_LYRICS_BEHAVIOR, DEFAULTS.noLyricsBehavior))
         ).also { cachedConfig = it }
     }
 

@@ -195,8 +195,7 @@ internal class SettingsSession(
                     aodCanvasPaddingLandscapeXPercent = defaults.aodCanvasPaddingLandscapeXPercent,
                     aodCanvasPaddingLandscapeYPercent = defaults.aodCanvasPaddingLandscapeYPercent,
                     raiseToAod = defaults.raiseToAod,
-                    aodBrightnessOverride = defaults.aodBrightnessOverride,
-                    aodBrightnessLevel = defaults.aodBrightnessLevel
+                    aodBrightnessMode = defaults.aodBrightnessMode
                 )
             } else {
                 _config.value.copy(

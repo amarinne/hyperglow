@@ -1,11 +1,13 @@
 package com.eza.hyperglow.root
 
 import android.app.Application
+import android.os.Build
 import com.eza.hyperglow.BuildConfig
 import com.eza.hyperglow.root.capability.missingProbeNames
 import com.eza.hyperglow.root.platform.HostCapabilityRegistry
 import com.eza.hyperglow.root.platform.HookLogger
 import com.eza.hyperglow.root.platform.HookRegistry
+import com.eza.hyperglow.root.platform.PlatformVersion
 import com.eza.hyperglow.root.platform.SystemUiOemHost
 import com.eza.hyperglow.root.projection.SystemUiLyricProjectionRuntime
 import com.eza.hyperglow.root.render.AodOrientationMonitor
@@ -38,7 +40,13 @@ class HookEntry : XposedModule() {
     override fun onPackageLoaded(param: PackageLoadedParam) {
         if (param.packageName != SYSTEM_UI_PACKAGE) return
         val processName = runCatching { Application.getProcessName() }.getOrDefault("")
-        HookLogger.bootstrap(TAG, "systemui_package_loaded process=${processClass(processName)}")
+        PlatformVersion.confirmFromSystemUiClassLoader(param.defaultClassLoader)
+        HookLogger.bootstrap(
+            TAG,
+            "systemui_package_loaded os4=${PlatformVersion.isHyperOs4OrNewer} " +
+                "sdk=${Build.VERSION.SDK_INT} osName=${PlatformVersion.rawVersionName ?: "-"} " +
+                "process=${processClass(processName)}"
+        )
         if (processName.contains(':')) {
             HookLogger.bootstrap(TAG, "systemui_secondary_process_skipped")
             return

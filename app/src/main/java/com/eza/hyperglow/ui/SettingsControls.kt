@@ -17,7 +17,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -35,7 +38,10 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.eza.hyperglow.R
 import com.eza.hyperglow.aod.normalizeAodCanvasAnchor
@@ -265,6 +271,72 @@ internal fun TextSizePreference(
 }
 
 @Composable
+internal fun SegmentedPreference(
+    title: String,
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    summary: String? = null,
+    enabled: Boolean = true
+) {
+    BasicComponent(
+        title = title,
+        summary = summary,
+        enabled = enabled,
+        bottomAction = {
+            val contentAlpha = if (enabled) 1f else 0.38f
+            Row(
+                modifier = Modifier
+                    .padding(top = 10.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MiuixTheme.colorScheme.surfaceContainerHighest.copy(alpha = contentAlpha))
+                    .padding(4.dp)
+                    .selectableGroup(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                options.forEachIndexed { index, label ->
+                    val selected = index == selectedIndex
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(
+                                if (selected) {
+                                    MiuixTheme.colorScheme.primary.copy(alpha = contentAlpha)
+                                } else {
+                                    ComposeColor.Transparent
+                                }
+                            )
+                            .selectable(
+                                selected = selected,
+                                enabled = enabled,
+                                role = Role.RadioButton,
+                                onClick = { onSelect(index) }
+                            )
+                            .padding(vertical = 8.dp, horizontal = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (selected) {
+                                MiuixTheme.colorScheme.onPrimary.copy(alpha = contentAlpha)
+                            } else {
+                                MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = contentAlpha)
+                            },
+                            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+        }
+    )
+}
+
+@Composable
 internal fun IntSliderPreference(
     title: String,
     value: Int,
@@ -347,6 +419,8 @@ internal fun choiceDisplayLabel(
 ): String = when (kind) {
     AodChoiceKind.POSITION -> context.getString(when (value) {
         "below_stock_clock" -> R.string.option_below_clock
+        "above_media" -> R.string.option_above_media
+        "below_media" -> R.string.option_below_media
         "screen_center" -> R.string.option_screen_center
         "screen_top_safe" -> R.string.option_top_safe_area
         "screen_bottom_safe" -> R.string.option_bottom_safe_area

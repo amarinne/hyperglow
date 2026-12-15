@@ -118,6 +118,7 @@ internal class AodLyricClient(
     private var stopped = true
     private var bindingGeneration = 0L
     private var lastCapabilityReportGeneration = -1L
+    private var lastCapabilityReportSignature: String? = null
     private var bindAttemptCount = 0
     private var retryAttempt = 0
     private var bindUserId = -1
@@ -426,6 +427,7 @@ internal class AodLyricClient(
                 retryAttempt = 0
                 bindAttemptCount = 0
                 lastCapabilityReportGeneration = -1L
+                lastCapabilityReportSignature = null
                 lastNoBridgeReportElapsedMs = -1L
                 context = null
                 bindingUser = null
@@ -448,20 +450,22 @@ internal class AodLyricClient(
         }
         try {
             val snapshot = capabilitySnapshotProvider()
-            remote.reportCapabilities(XiaomiCapabilityBundleCodec.toBundle(snapshot))
-            if (lastCapabilityReportGeneration != bindingGeneration) {
-                lastCapabilityReportGeneration = bindingGeneration
-                // The probe summary emitted at package load samples the default class loader
-                // only, before the AOD dex appears, so it under-reports. This one describes the
-                // snapshot actually delivered to the app.
-                val present = snapshot.rawProbes.values.count { it }
-                HookLogger.bootstrap(
-                    TAG,
-                    "capability_report_sent probes=$present/${snapshot.rawProbes.size} " +
-                        "profile=${snapshot.profileState.wireValue} " +
-                        "missing=${missingProbeNames(snapshot.rawProbes)}"
-                )
+            val signature = capabilityReportSignature(snapshot)
+            if (lastCapabilityReportGeneration == bindingGeneration &&
+                lastCapabilityReportSignature == signature
+            ) {
+                return
             }
+            remote.reportCapabilities(XiaomiCapabilityBundleCodec.toBundle(snapshot))
+            lastCapabilityReportGeneration = bindingGeneration
+            lastCapabilityReportSignature = signature
+            val present = snapshot.rawProbes.values.count { it }
+            HookLogger.bootstrap(
+                TAG,
+                "capability_report_sent probes=$present/${snapshot.rawProbes.size} " +
+                    "profile=${snapshot.profileState.wireValue} " +
+                    "missing=${missingProbeNames(snapshot.rawProbes)}"
+            )
         } catch (error: Exception) {
             HookLogger.bootstrap(TAG, "capability_report_failed")
             HookLogger.w(TAG, "Capability report failed", error)
@@ -476,6 +480,19 @@ internal class AodLyricClient(
         private const val NO_BRIDGE_REPORT_MARKER_INTERVAL_MS = 5_000L
         private const val CONNECT_WATCHDOG_MS = 5_000L
     }
+}
+
+internal fun capabilityReportSignature(snapshot: XiaomiCapabilityReport): String = buildString {
+    append(snapshot.protocolVersion).append('|')
+    append(snapshot.systemUiVersion).append('|')
+    append(snapshot.aodVersion).append('|')
+    append(snapshot.profileState.wireValue).append('|')
+    append(snapshot.capabilities.map { it.name }.sorted().joinToString(",")).append('|')
+    append(
+        snapshot.rawProbes.entries
+            .sortedBy { it.key.name }
+            .joinToString(",") { "${it.key.name}=${it.value}" }
+    )
 }
 
 internal fun retryDelayMs(attempt: Int): Long {

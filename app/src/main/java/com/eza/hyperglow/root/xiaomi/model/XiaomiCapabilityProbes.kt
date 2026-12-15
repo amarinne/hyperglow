@@ -2,12 +2,17 @@ package com.eza.hyperglow.root.xiaomi.model
 
 import com.eza.hyperglow.root.capability.XiaomiSymbolSnapshot
 import com.eza.hyperglow.root.platform.HostCapabilityProbeProvider
+import com.eza.hyperglow.root.platform.HookLogger
+import com.eza.hyperglow.root.platform.PlatformVersion
 import com.eza.hyperglow.root.symbols.SymbolProbeHelpers.hasAnyMethod
 import com.eza.hyperglow.root.symbols.SymbolProbeHelpers.hasClass
 import com.eza.hyperglow.root.symbols.SymbolProbeHelpers.hasField
 import com.eza.hyperglow.root.symbols.SymbolProbeHelpers.hasMethod
 import com.eza.hyperglow.root.symbols.SymbolProbeHelpers.hasNoArgMethod
 import com.eza.hyperglow.root.symbols.SymbolRequest
+import com.eza.hyperglow.root.symbols.SymbolResolver
+import java.util.Collections
+import java.util.WeakHashMap
 
 /**
  * Xiaomi HyperOS / MIUI capability probe provider across SystemUI's default loader and the
@@ -19,6 +24,9 @@ internal object XiaomiCapabilityProbes : HostCapabilityProbeProvider {
 
     private var defaultSymbols = XiaomiSymbolSnapshot()
     private var aodSymbols = XiaomiSymbolSnapshot()
+    private val os4AodCensusedLoaders =
+        Collections.newSetFromMap(WeakHashMap<ClassLoader, Boolean>())
+    private var os4AodCensusCount = 0
 
     @Synchronized
     override fun observeDefaultLoader(classLoader: ClassLoader) {
@@ -113,7 +121,10 @@ internal object XiaomiCapabilityProbes : HostCapabilityProbeProvider {
 
     @Synchronized
     override fun observeDynamicLoader(classLoader: ClassLoader) {
-        if (!hasClass(classLoader, AOD_VIEW)) return
+        if (!hasClass(classLoader, AOD_VIEW)) {
+            scheduleOs4AodCensus(classLoader)
+            return
+        }
         aodSymbols = XiaomiSymbolSnapshot(
             aodSurface = hasNoArgMethod(classLoader, AOD_VIEW, "onAttachedToWindow") &&
                 hasNoArgMethod(classLoader, AOD_VIEW, "onDetachedFromWindow"),
@@ -186,6 +197,34 @@ internal object XiaomiCapabilityProbes : HostCapabilityProbeProvider {
         aodSymbols = XiaomiSymbolSnapshot()
     }
 
+    private fun scheduleOs4AodCensus(classLoader: ClassLoader) {
+        if (!PlatformVersion.isHyperOs4OrNewer) return
+        if (os4AodCensusCount >= OS4_AOD_CENSUS_MAX_LOADERS) return
+        if (!os4AodCensusedLoaders.add(classLoader)) return
+        os4AodCensusCount++
+        Thread({
+            try {
+                Thread.sleep(OS4_AOD_CENSUS_DELAY_MS)
+                val aod = SymbolResolver.classNamesContaining(classLoader, "aod", OS4_AOD_CENSUS_LIMIT)
+                val doze = SymbolResolver.classNamesContaining(classLoader, "doze", OS4_AOD_CENSUS_LIMIT)
+                HookLogger.i(
+                    CENSUS_TAG,
+                    "OS4 AOD census loader=${classLoader.javaClass.simpleName} " +
+                        "aod=${aod.size} doze=${doze.size} " +
+                        "aodClasses=[${aod.joinToString(",")}] dozeClasses=[${doze.joinToString(",")}]"
+                )
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            } catch (error: Exception) {
+                HookLogger.w(CENSUS_TAG, "OS4 AOD census failed", error)
+            }
+        }, "hyperglow-os4-aod-census").apply { isDaemon = true }.start()
+    }
+
+    private const val CENSUS_TAG = "XiaomiCapabilities"
+    private const val OS4_AOD_CENSUS_DELAY_MS = 3_000L
+    private const val OS4_AOD_CENSUS_LIMIT = 40
+    private const val OS4_AOD_CENSUS_MAX_LOADERS = 3
     private const val AOD_PACKAGE = "com.miui.aod"
     private const val AOD_VIEW = "com.miui.aod.AODView"
     private const val AOD_POSITION_CONTROLLER = "com.miui.aod.AODUpdatePositionController"

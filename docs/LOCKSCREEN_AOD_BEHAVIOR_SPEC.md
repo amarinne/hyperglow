@@ -2,8 +2,8 @@
 
 Status: implementation contract
 
-This document extends `PARITY-SPEC.md`. AOD rendering continues to follow the existing parity
-contract. This spec defines surface visibility, privacy, continuity, customization, and fallback.
+This spec defines lockscreen and AOD surface visibility, privacy, continuity, customization, and
+fallback contracts.
 
 ## Shared snapshot
 

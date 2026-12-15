@@ -198,15 +198,28 @@ internal fun LyricLayoutScreen(
             item {
                 SettingsCard {
                     AodChoiceRow(AodChoiceKind.POSITION, selectedProfile.anchor) {
-                        openChoice(
-                            AodChoiceKind.POSITION,
+                        val options = if (editorState.selectedSurface == SceneCompiler.SURFACE_AOD) {
                             listOf(
                                 "below_stock_clock",
                                 "screen_center",
                                 "screen_top_safe",
                                 "screen_bottom_safe",
                                 "custom_vertical_bias"
-                            ),
+                            )
+                        } else {
+                            listOf(
+                                "below_stock_clock",
+                                "above_media",
+                                "below_media",
+                                "screen_center",
+                                "screen_top_safe",
+                                "screen_bottom_safe",
+                                "custom_vertical_bias"
+                            )
+                        }
+                        openChoice(
+                            AodChoiceKind.POSITION,
+                            options,
                             selectedProfile.anchor
                         ) { value -> updateSelected { it.copy(anchor = value) } }
                     }

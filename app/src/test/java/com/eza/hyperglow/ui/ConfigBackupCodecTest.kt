@@ -1,6 +1,7 @@
 package com.eza.hyperglow.ui
 
 import com.eza.hyperglow.aod.AodRenderConfig
+import com.eza.hyperglow.customization.AodBrightnessMode
 import com.eza.hyperglow.customization.SceneCompiler
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -38,8 +39,7 @@ class ConfigBackupCodecTest {
         songIntroDurationMs = 2_000L,
         hideLauncherIcon = true,
         hideFromRecents = true,
-        aodBrightnessOverride = true,
-        aodBrightnessLevel = 73
+        aodBrightnessMode = AodBrightnessMode.LOW
     )
 
     @Test
@@ -109,6 +109,33 @@ class ConfigBackupCodecTest {
         val fromClean = ConfigBackupCodec.decode(withoutExtras.toByteArray())
 
         assertEquals(fromClean, fromExtras)
+    }
+
+    @Test
+    fun legacyBrightnessBackupKeysMigrateToHardwareTiers() {
+        fun decodeLegacy(override: Boolean?, level: Int?): AodBrightnessMode {
+            val entries = buildList {
+                if (override != null) add("\"${com.eza.hyperglow.aod.AodRenderPreferences.OVERRIDE_BRIGHTNESS}\": $override")
+                if (level != null) add("\"${com.eza.hyperglow.aod.AodRenderPreferences.AOD_BRIGHTNESS}\": $level")
+            }.joinToString(", ")
+            val payload = """
+                {
+                  "format": "${ConfigBackupCodec.FORMAT}",
+                  "version": ${ConfigBackupCodec.VERSION},
+                  "renderPreferences": { $entries }
+                }
+            """.trimIndent()
+            return (ConfigBackupCodec.decode(payload.toByteArray()) as ConfigBackupDecodeResult.Success)
+                .preferences.aodBrightnessMode
+        }
+
+        assertEquals(AodBrightnessMode.HIGH, decodeLegacy(override = false, level = 1))
+        assertEquals(AodBrightnessMode.HIGH, decodeLegacy(override = false, level = 255))
+        assertEquals(AodBrightnessMode.LOW, decodeLegacy(override = true, level = 1))
+        assertEquals(AodBrightnessMode.LOW, decodeLegacy(override = true, level = 15))
+        assertEquals(AodBrightnessMode.HIGH, decodeLegacy(override = true, level = 16))
+        assertEquals(AodBrightnessMode.HIGH, decodeLegacy(override = true, level = 255))
+        assertEquals(AodBrightnessMode.HIGH, decodeLegacy(override = null, level = 10))
     }
 
     @Test

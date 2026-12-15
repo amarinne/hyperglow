@@ -158,7 +158,8 @@ internal interface CanvasCadenceDriver {
         delayMs: Long,
         isActive: () -> Boolean,
         onInactive: () -> Unit,
-        onTick: () -> Unit
+        onTick: () -> Unit,
+        minIntervalFloorNanos: Long = 0L
     )
 
     fun onDrawFinished(view: View, isGateActive: () -> Boolean) = Unit
@@ -181,7 +182,8 @@ internal class UnthrottledVsyncCadence : CanvasCadenceDriver {
         delayMs: Long,
         isActive: () -> Boolean,
         onInactive: () -> Unit,
-        onTick: () -> Unit
+        onTick: () -> Unit,
+        minIntervalFloorNanos: Long
     ) {
         tickCallback = onTick
         view.postOnAnimation(frameRunnable)
@@ -211,6 +213,7 @@ internal open class PacedVsyncCadence(
     private var vsyncCallbackScheduled = false
     private var lastDrawnFrameTimeNanos = 0L
     private var lastDrawFinishedAtNanos = 0L
+    private var requestedMinIntervalFloorNanos = 0L
     private var afterDrawCheckPending = false
     private var activeCheck: (() -> Boolean)? = null
     private var inactiveCallback: (() -> Unit)? = null
@@ -231,7 +234,10 @@ internal open class PacedVsyncCadence(
             inactiveCallback?.invoke()
             return@FrameCallback
         }
-        val effectiveInterval = backpressureTracker.effectiveMinIntervalNanos()
+        val effectiveInterval = maxOf(
+            backpressureTracker.effectiveMinIntervalNanos(),
+            requestedMinIntervalFloorNanos
+        )
         if (!shouldDrawOnVsyncFrame(frameTimeNanos, lastDrawnFrameTimeNanos, effectiveInterval)) {
             postVsyncCallback()
             return@FrameCallback
@@ -246,11 +252,13 @@ internal open class PacedVsyncCadence(
         delayMs: Long,
         isActive: () -> Boolean,
         onInactive: () -> Unit,
-        onTick: () -> Unit
+        onTick: () -> Unit,
+        minIntervalFloorNanos: Long
     ) {
         activeCheck = isActive
         inactiveCallback = onInactive
         tickCallback = onTick
+        requestedMinIntervalFloorNanos = minIntervalFloorNanos.coerceAtLeast(0L)
         postVsyncCallback()
     }
 
@@ -276,6 +284,7 @@ internal open class PacedVsyncCadence(
             Choreographer.getInstance().removeFrameCallback(vsyncFrameCallback)
         }
         lastDrawnFrameTimeNanos = 0L
+        requestedMinIntervalFloorNanos = 0L
         activeCheck = null
         inactiveCallback = null
         tickCallback = null

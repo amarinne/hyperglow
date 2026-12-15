@@ -86,10 +86,24 @@ class ArchitectureInvariantsTest {
             }
         }
 
-        // 6. Pinned Xposed entry & bridge notification component contracts
+        // 6. Pinned Xposed entry, ProGuard, manifest, AIDL ABI, docs classification & bridge contracts
         val initList = File(appDir, "src/main/resources/META-INF/xposed/java_init.list")
         if (!initList.isFile || !initList.readText().contains("com.eza.hyperglow.root.HookEntry")) {
             violations.add("pinned-contract: META-INF/xposed/java_init.list must keep HookEntry")
+        }
+        val proguard = File(appDir, "proguard-rules.pro")
+        if (!proguard.isFile) {
+            violations.add("pinned-contract: app/proguard-rules.pro missing")
+        } else {
+            val pgText = proguard.readText()
+            listOf(
+                "com.eza.hyperglow.root.HookEntry",
+                "com.eza.hyperglow.diagnostics.SpicySetupProbe"
+            ).forEach { required ->
+                if (!pgText.contains(required)) {
+                    violations.add("pinned-contract: proguard-rules.pro missing keep for $required")
+                }
+            }
         }
         if (com.eza.hyperglow.aod.AodLyricBridgeService.MAIN_ACTIVITY_CLASS !=
             com.eza.hyperglow.ui.MainActivity::class.java.name
@@ -97,11 +111,158 @@ class ArchitectureInvariantsTest {
             violations.add("pinned-contract: AodLyricBridgeService.MAIN_ACTIVITY_CLASS drifted from MainActivity")
         }
 
+        violations.addAll(checkManifestAndXposedContracts(appDir))
+        violations.addAll(checkAidlAbi(aidlRoot))
+        violations.addAll(checkSourceHygieneAndProcessBoundaries(javaRoot))
+        violations.addAll(checkTestSecretLiterals(File(appDir, "src/test/java")))
+        violations.addAll(checkDocsClassificationAndPrivacy(appDir.parentFile))
+
         assertTrue(
             "Architecture invariant violations (${violations.size}):\n" +
                 violations.joinToString("\n"),
             violations.isEmpty()
         )
+    }
+
+    @Test
+    fun manifestAidlHygieneAndDocsChecksRejectViolationsAndAcceptValidFixtures() {
+        val tempRoot = kotlin.io.path.createTempDirectory("hyperglow-invariants-test").toFile()
+        try {
+            val appDir = File(tempRoot, "app")
+            val javaRoot = File(appDir, "src/main/java")
+            val aidlRoot = File(appDir, "src/main/aidl")
+
+            fun write(base: File, rel: String, content: String) {
+                val target = File(base, rel)
+                target.parentFile?.mkdirs()
+                target.writeText(content)
+            }
+
+            // Clean manifest + scope
+            write(
+                appDir,
+                "src/main/AndroidManifest.xml",
+                "<manifest><!-- POST_NOTIFICATIONS deliberately absent --><application /></manifest>"
+            )
+            write(appDir, "src/main/resources/META-INF/xposed/scope.list", "com.android.systemui\n")
+            assertTrue(checkManifestAndXposedContracts(appDir).isEmpty())
+
+            // Violating manifest + scope
+            write(
+                appDir,
+                "src/main/AndroidManifest.xml",
+                """<manifest><uses-permission android:name="android.permission.POST_NOTIFICATIONS" />""" +
+                    """<application android:forceQueryable="true"><receiver android:name=".bridge.SpotifyPackageReceiver" /></application></manifest>"""
+            )
+            write(
+                appDir,
+                "src/main/resources/META-INF/xposed/scope.list",
+                "com.android.systemui\ncom.spotify.music\n"
+            )
+            val manifestViolations = checkManifestAndXposedContracts(appDir)
+            assertTrue(manifestViolations.any { it.contains("POST_NOTIFICATIONS") })
+            assertTrue(manifestViolations.any { it.contains("forceQueryable") })
+            assertTrue(manifestViolations.any { it.contains("SpotifyPackageReceiver") })
+            assertTrue(manifestViolations.any { it.contains("scope.list") })
+
+            // Clean AIDL (including additive trailing method)
+            write(
+                aidlRoot,
+                "com/eza/hyperglow/aod/IAodLyricBridge.aidl",
+                "interface IAodLyricBridge { oneway void registerCallback(int a); oneway void unregisterCallback(int a); oneway void reportCapabilities(int a); oneway void extra(); }"
+            )
+            write(
+                aidlRoot,
+                "com/eza/hyperglow/aod/IAodLyricCallback.aidl",
+                "oneway interface IAodLyricCallback { void onState(int a); void onConfiguration(int a); }"
+            )
+            write(
+                aidlRoot,
+                "com/eza/hyperglow/bridge/ISpicyLyricBridge.aidl",
+                "oneway interface ISpicyLyricBridge { void publishState(int a); void publishDocument(int a); void clearState(int a); }"
+            )
+            assertTrue(checkAidlAbi(aidlRoot).isEmpty())
+
+            // Reordered AIDL must fail
+            write(
+                aidlRoot,
+                "com/eza/hyperglow/aod/IAodLyricCallback.aidl",
+                "oneway interface IAodLyricCallback { void onConfiguration(int a); void onState(int a); }"
+            )
+            assertTrue(checkAidlAbi(aidlRoot).any { it.contains("aidl-abi-order-violation") })
+
+            // Clean Kotlin hygiene & process boundary
+            write(
+                javaRoot,
+                "com/eza/hyperglow/root/aod/Clean.kt",
+                "package com.eza.hyperglow.root.aod\nobject Clean\n"
+            )
+            assertTrue(
+                checkSourceHygieneAndProcessBoundaries(javaRoot, emptyMap(), emptyMap()).isEmpty()
+            )
+
+            // Violating Kotlin hygiene & process boundary
+            write(
+                javaRoot,
+                "com/eza/hyperglow/root/aod/Violations.kt",
+                "package com.eza.hyperglow.root.aod\n" +
+                    "import java.util.*\n" +
+                    "\tfun bad(chain: Any, x: String?) {\n" +
+                    "    getSharedPreferences()\n" +
+                    "    chain.args[0] = 1\n" +
+                    "    try { x!! } catch (_: Exception) {}\n" +
+                    "}\n"
+            )
+            val hygieneViolations =
+                checkSourceHygieneAndProcessBoundaries(javaRoot, emptyMap(), emptyMap())
+            assertTrue(hygieneViolations.any { it.contains("style-tabs-forbidden") })
+            assertTrue(hygieneViolations.any { it.contains("style-wildcard-import-forbidden") })
+            assertTrue(hygieneViolations.any { it.contains("systemui-process-boundary-violation") })
+            assertTrue(hygieneViolations.any { it.contains("hook-chain-args-mutation-forbidden") })
+            assertTrue(hygieneViolations.any { it.contains("style-not-null-ratchet") })
+            assertTrue(hygieneViolations.any { it.contains("style-empty-catch-ratchet") })
+
+            // Docs classification & private markers (synthetic fixture; no real personal markers)
+            write(
+                tempRoot,
+                "scripts/deploy-public-mirror.sh",
+                "PUBLIC_DOCS=(\n  ARCHITECTURE.md\n)\n"
+            )
+            write(
+                tempRoot,
+                "scripts/private-markers.txt",
+                "# Synthetic marker fixture\nINTERNAL_FIXTURE_MARKER\n"
+            )
+            write(tempRoot, "docs/ARCHITECTURE.md", "# Clean public doc\n")
+            write(tempRoot, "app/src/test/java/CleanMarkerTest.kt", "class CleanMarkerTest\n")
+            assertTrue(checkDocsClassificationAndPrivacy(tempRoot).isEmpty())
+
+            write(tempRoot, "docs/UNLISTED.md", "# Unlisted doc\n")
+            write(tempRoot, "docs/ARCHITECTURE.md", "# Leaked internal_fixture_marker\n")
+            write(
+                tempRoot,
+                "app/src/test/java/LeakedMarkerTest.kt",
+                "val leaked = \"internal_fixture_marker\"\n"
+            )
+            val docViolations = checkDocsClassificationAndPrivacy(tempRoot)
+            assertTrue(docViolations.any { it.contains("docs-classification") })
+            assertTrue(docViolations.any { it.contains("public-doc-private-marker") })
+            assertTrue(docViolations.any { it.contains("exported-test-private-marker") })
+
+            // Test raw secret literal check (accepts synthetic, rejects raw literal)
+            val testRoot = File(appDir, "src/test/java")
+            write(
+                testRoot,
+                "com/eza/hyperglow/CleanTest.kt",
+                """val tok = listOf("sk", "abcdefghijklmnopqrstuvwxyz123456").joinToString("-")"""
+            )
+            assertTrue(checkTestSecretLiterals(testRoot).isEmpty())
+            val badToken = listOf("sk", "abcdefghijklmnopqrstuvwxyz123456").joinToString("-")
+            write(testRoot, "com/eza/hyperglow/BadSecretTest.kt", "val raw = \"$badToken\"\n")
+            assertTrue(checkTestSecretLiterals(testRoot).any { it.contains("test-raw-secret-literal") })
+        } finally {
+            tempRoot.deleteRecursively()
+        }
     }
 
     @Test
@@ -446,6 +607,213 @@ class ArchitectureInvariantsTest {
         return out.toString()
     }
 
+    private fun checkManifestAndXposedContracts(appDir: File): List<String> {
+        val violations = mutableListOf<String>()
+        val manifest = File(appDir, "src/main/AndroidManifest.xml")
+        if (!manifest.isFile) {
+            violations.add("manifest-contract: app/src/main/AndroidManifest.xml missing")
+        } else {
+            val active = XML_COMMENT_REGEX.replace(manifest.readText(), "")
+            if (active.contains("android.permission.POST_NOTIFICATIONS")) {
+                violations.add("manifest-contract: AndroidManifest.xml must not declare POST_NOTIFICATIONS")
+            }
+            if (active.contains("android:forceQueryable")) {
+                violations.add("manifest-contract: AndroidManifest.xml must not declare android:forceQueryable")
+            }
+            if (active.contains("SpotifyPackageReceiver")) {
+                violations.add("manifest-contract: AndroidManifest.xml must not declare static SpotifyPackageReceiver")
+            }
+        }
+        val scopeList = File(appDir, "src/main/resources/META-INF/xposed/scope.list")
+        if (!scopeList.isFile) {
+            violations.add("xposed-contract: META-INF/xposed/scope.list missing")
+        } else {
+            val scopes = scopeList.readLines()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.startsWith("#") }
+            if (scopes != listOf("com.android.systemui")) {
+                violations.add("xposed-contract: META-INF/xposed/scope.list must be [com.android.systemui], got $scopes")
+            }
+        }
+        return violations
+    }
+
+    private fun extractAidlMethodNames(source: String): List<String> {
+        val stripped = stripCommentsAndStrings(source, allowTemplates = false)
+        val body = AIDL_INTERFACE_BODY_REGEX.find(stripped)?.groupValues?.get(1) ?: return emptyList()
+        return AIDL_METHOD_REGEX.findAll(body).map { it.groupValues[1] }.toList()
+    }
+
+    private fun checkAidlAbi(aidlRoot: File): List<String> {
+        val violations = mutableListOf<String>()
+        for ((rel, expectedPrefix) in PINNED_AIDL_METHOD_PREFIXES.toSortedMap()) {
+            val file = File(aidlRoot, rel)
+            if (!file.isFile) {
+                violations.add("aidl-abi-missing: $rel")
+                continue
+            }
+            val actual = extractAidlMethodNames(file.readText())
+            if (actual.take(expectedPrefix.size) != expectedPrefix) {
+                violations.add("aidl-abi-order-violation: $rel expected prefix $expectedPrefix, got $actual")
+            }
+        }
+        return violations
+    }
+
+    private fun checkSourceHygieneAndProcessBoundaries(
+        javaRoot: File,
+        allowedNotNull: Map<String, Int> = ALLOWED_PRODUCTION_NOT_NULL_COUNTS,
+        allowedEmptyCatch: Map<String, Int> = ALLOWED_EMPTY_CATCH_COUNTS
+    ): List<String> {
+        val violations = mutableListOf<String>()
+        if (!javaRoot.isDirectory) return violations
+
+        val actualNotNull = linkedMapOf<String, Int>()
+        val actualEmptyCatch = linkedMapOf<String, Int>()
+
+        val files = javaRoot.walkTopDown()
+            .filter { it.isFile && (it.extension == "kt" || it.extension == "java") }
+            .sortedBy { it.path }
+            .toList()
+
+        for (file in files) {
+            val rel = file.relativeTo(javaRoot).invariantSeparatorsPath
+            val raw = file.readText()
+            val stripped = stripCommentsAndStrings(raw, allowTemplates = file.extension == "kt")
+
+            if (raw.contains('\t')) {
+                violations.add("style-tabs-forbidden: $rel")
+            }
+            if (WILDCARD_IMPORT_REGEX.containsMatchIn(stripped)) {
+                violations.add("style-wildcard-import-forbidden: $rel")
+            }
+            if (CHAIN_ARGS_MUTATION_REGEX.containsMatchIn(stripped)) {
+                violations.add("hook-chain-args-mutation-forbidden: $rel")
+            }
+            if (rel.startsWith("com/eza/hyperglow/root/")) {
+                val hit = FORBIDDEN_SYSTEMUI_SYMBOLS_REGEX.find(stripped)
+                if (hit != null) {
+                    violations.add("systemui-process-boundary-violation: $rel references ${hit.value}")
+                }
+            }
+            val nnCount = NOT_NULL_ASSERT_REGEX.findAll(stripped).count()
+            if (nnCount > 0) actualNotNull[rel] = nnCount
+
+            val ecCount = EMPTY_CATCH_REGEX.findAll(raw).count()
+            if (ecCount > 0) actualEmptyCatch[rel] = ecCount
+        }
+
+        for ((rel, count) in actualNotNull.toSortedMap()) {
+            val limit = allowedNotNull[rel] ?: 0
+            if (count > limit) {
+                violations.add("style-not-null-ratchet: $rel has $count '!!' site(s) (allowed=$limit)")
+            }
+        }
+        for ((rel, limit) in allowedNotNull.toSortedMap()) {
+            val actual = actualNotNull[rel] ?: 0
+            if (actual < limit) {
+                violations.add("style-not-null-stale-allowlist: shrink $rel from $limit to $actual")
+            }
+        }
+        for ((rel, count) in actualEmptyCatch.toSortedMap()) {
+            val limit = allowedEmptyCatch[rel] ?: 0
+            if (count > limit) {
+                violations.add("style-empty-catch-ratchet: $rel has $count empty catch block(s) (allowed=$limit)")
+            }
+        }
+        for ((rel, limit) in allowedEmptyCatch.toSortedMap()) {
+            val actual = actualEmptyCatch[rel] ?: 0
+            if (actual < limit) {
+                violations.add("style-empty-catch-stale-allowlist: shrink $rel from $limit to $actual")
+            }
+        }
+        return violations
+    }
+
+    private fun checkTestSecretLiterals(testRoot: File): List<String> {
+        if (!testRoot.isDirectory) return emptyList()
+        val violations = mutableListOf<String>()
+        testRoot.walkTopDown()
+            .filter { it.isFile && (it.extension == "kt" || it.extension == "java") }
+            .sortedBy { it.path }
+            .forEach { file ->
+                if (TEST_RAW_SECRET_REGEX.containsMatchIn(file.readText())) {
+                    val rel = file.relativeTo(testRoot).invariantSeparatorsPath
+                    violations.add(
+                        "test-raw-secret-literal: $rel embeds a literal secret-like token; build it synthetically"
+                    )
+                }
+            }
+        return violations
+    }
+
+    private fun loadPrivateMarkerPatterns(repoRoot: File): List<Regex> {
+        val markersFile = File(repoRoot, "scripts/private-markers.txt")
+        if (!markersFile.isFile) return emptyList()
+        return markersFile.readLines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .map { Regex(it, RegexOption.IGNORE_CASE) }
+    }
+
+    private fun checkDocsClassificationAndPrivacy(repoRoot: File?): List<String> {
+        if (repoRoot == null || !repoRoot.isDirectory) return emptyList()
+        val deployScript = File(repoRoot, "scripts/deploy-public-mirror.sh")
+        if (!deployScript.isFile) return emptyList()
+
+        val violations = mutableListOf<String>()
+        val markerPatterns = loadPrivateMarkerPatterns(repoRoot)
+        if (markerPatterns.isEmpty()) {
+            violations.add("private-markers-missing: scripts/private-markers.txt missing or empty")
+        }
+        val block = PUBLIC_DOCS_BLOCK_REGEX.find(deployScript.readText())?.groupValues?.get(1).orEmpty()
+        val publicDocs = block.trim().split(Regex("""\s+""")).filter { it.isNotEmpty() }.toSet()
+        val docsDir = File(repoRoot, "docs")
+        if (docsDir.isDirectory) {
+            docsDir.listFiles()
+                ?.filter { it.isFile && it.extension == "md" }
+                ?.sortedBy { it.name }
+                ?.forEach { md ->
+                    if (md.name !in publicDocs) {
+                        violations.add(
+                            "docs-classification: docs/${md.name} is not listed in PUBLIC_DOCS"
+                        )
+                    }
+                }
+            for (docName in publicDocs.sorted()) {
+                val docFile = File(docsDir, docName)
+                if (docFile.isFile) {
+                    docFile.readLines().forEachIndexed { idx, line ->
+                        val hit = markerPatterns.firstNotNullOfOrNull { it.find(line) }
+                        if (hit != null) {
+                            violations.add(
+                                "public-doc-private-marker: docs/$docName:${idx + 1} matches '${hit.value}'"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        val testDir = File(repoRoot, "app/src/test")
+        if (testDir.isDirectory && markerPatterns.isNotEmpty()) {
+            testDir.walkTopDown()
+                .filter { it.isFile }
+                .sortedBy { it.path }
+                .forEach { file ->
+                    val rel = file.relativeTo(repoRoot).invariantSeparatorsPath
+                    file.readLines().forEachIndexed { idx, line ->
+                        val hit = markerPatterns.firstNotNullOfOrNull { it.find(line) }
+                        if (hit != null) {
+                            violations.add(
+                                "exported-test-private-marker: $rel:${idx + 1} matches '${hit.value}'"
+                            )
+                        }
+                    }
+                }
+        }
+        return violations
+    }
+
     private fun isXiaomiPkg(pkg: String): Boolean =
         pkg == "root.xiaomi" || pkg.startsWith("root.xiaomi.")
 
@@ -458,6 +826,47 @@ class ArchitectureInvariantsTest {
         private const val BASE_PACKAGE = "com.eza.hyperglow"
         private val REF_REGEX = Regex("""\bcom\.eza\.hyperglow(?:\.[\p{L}\p{N}_*$]+)+""")
         private val GENERATED_ROOT_SYMBOLS = setOf("BuildConfig", "R")
+        private val XML_COMMENT_REGEX = Regex("""<!--.*?-->""", RegexOption.DOT_MATCHES_ALL)
+        private val AIDL_INTERFACE_BODY_REGEX = Regex("""\binterface\s+\w+\s*\{(.*)\}""", RegexOption.DOT_MATCHES_ALL)
+        private val AIDL_METHOD_REGEX = Regex("""\b([A-Za-z_]\w*)\s*\([^)]*\)\s*;""")
+        private val WILDCARD_IMPORT_REGEX = Regex("""^\s*import\s+[\w.]+\.\*\s*$""", RegexOption.MULTILINE)
+        private val CHAIN_ARGS_MUTATION_REGEX = Regex("""\bchain\.args\s*\[[^\]\n]+\]\s*=""")
+        private val NOT_NULL_ASSERT_REGEX = Regex("""!!""")
+        private val EMPTY_CATCH_REGEX = Regex("""\bcatch\s*\([^)]*\)\s*\{\s*\}""")
+        private val TEST_RAW_SECRET_REGEX = Regex(
+            """["'](?:sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|Bearer\s+eyJ[A-Za-z0-9._-]{16,})["']"""
+        )
+        private val FORBIDDEN_SYSTEMUI_SYMBOLS_REGEX = Regex(
+            """\b(?:SharedPreferences|getSharedPreferences|CustomizationRepository|AodRenderPreferences|DiagnosticLoggingPreferences|SpicyLyricBridge\w*)\b"""
+        )
+        private val PUBLIC_DOCS_BLOCK_REGEX = Regex("""PUBLIC_DOCS=\(([^)]*)\)""", RegexOption.DOT_MATCHES_ALL)
+
+        private val PINNED_AIDL_METHOD_PREFIXES: Map<String, List<String>> = mapOf(
+            "com/eza/hyperglow/aod/IAodLyricBridge.aidl" to listOf(
+                "registerCallback",
+                "unregisterCallback",
+                "reportCapabilities"
+            ),
+            "com/eza/hyperglow/aod/IAodLyricCallback.aidl" to listOf(
+                "onState",
+                "onConfiguration"
+            ),
+            "com/eza/hyperglow/bridge/ISpicyLyricBridge.aidl" to listOf(
+                "publishState",
+                "publishDocument",
+                "clearState"
+            )
+        )
+
+        private val ALLOWED_PRODUCTION_NOT_NULL_COUNTS: Map<String, Int> = mapOf(
+            "com/eza/hyperglow/root/render/AodLyricCanvasView.kt" to 1,
+            "com/eza/hyperglow/root/symbols/InterfaceMethodQuery.kt" to 1,
+            "com/eza/hyperglow/root/xiaomi/lockscreen/LockscreenSurfaceController.kt" to 3
+        )
+
+        private val ALLOWED_EMPTY_CATCH_COUNTS: Map<String, Int> = mapOf(
+            "com/eza/hyperglow/root/projection/AodLyricClient.kt" to 4
+        )
 
         private val ALLOWED_PACKAGE_CYCLE_PAIRS: Set<Pair<String, String>> = emptySet()
 

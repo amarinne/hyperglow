@@ -2307,13 +2307,37 @@ internal class AodLyricCanvasView(
         }
     }
 
+    internal fun wakeContentProfile(): AodWakeContentProfile {
+        val paused = content.speed <= 0f
+        val hasTimedWords = content.words.any { it.endMs > it.startMs } ||
+            content.secondLine?.words?.any { it.endMs > it.startMs } == true
+        val hasLineWindow = content.lineEndMs > content.lineStartMs
+        val trimmedOriginal = content.original.trim()
+        val isInterlude = trimmedOriginal == "•••" || trimmedOriginal == "···" ||
+            trimmedOriginal == "..." || trimmedOriginal == "…"
+        val hasLineSweep = !paused && !hasTimedWords && !isInterlude &&
+            hasLineWindow && content.lineLevelSync && content.animationMode != "None"
+        return AodWakeContentProfile(
+            wordKaraoke = !paused && hasTimedWords,
+            lineSweep = hasLineSweep,
+            interludeDots = !paused && isInterlude && hasLineWindow,
+            lineTransition = exitSnapshot != null,
+            paused = paused
+        )
+    }
+
     private fun scheduleFrame(delayMs: Long) {
+        val floorNanos = resolveContentAwareMinIntervalFloorNanos(
+            isAodSurface = surfaceKind == LyricSurfaceKind.AOD,
+            profile = wakeContentProfile()
+        )
         cadenceDriver.scheduleNext(
             view = this,
             delayMs = delayMs,
             isActive = effectiveCadenceActiveCallback,
             onInactive = syncCadenceCallback,
-            onTick = runCadenceFrameCallback
+            onTick = runCadenceFrameCallback,
+            minIntervalFloorNanos = floorNanos
         )
     }
 

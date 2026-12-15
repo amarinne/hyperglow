@@ -193,6 +193,8 @@
     <string name="dialog_reset_summary">这会启用息屏歌词、禁用锁屏歌词，并替换两套外观配置。</string>
 
     <string name="option_below_clock">时钟下方</string>
+    <string name="option_above_media">媒体卡上方</string>
+    <string name="option_below_media">媒体卡下方</string>
     <string name="option_screen_center">屏幕中央</string>
     <string name="option_top_safe_area">顶部安全区域</string>
     <string name="option_bottom_safe_area">底部安全区域</string>
@@ -361,12 +363,25 @@
     <string name="status_source_waiting">等待 Spotify</string>
     <string name="setting_active_track">当前歌曲</string>
     <string name="status_no_track">没有正在播放的歌曲</string>
-    <string name="setting_aod_brightness_override">覆盖息屏亮度</string>
-    <string name="summary_aod_brightness_override">仅在歌词保持息屏显示时使用手动亮度。关闭后使用默认可读性策略。</string>
-    <string name="setting_aod_brightness_level">息屏亮度值</string>
+    <string name="setting_aod_brightness">息屏亮度</string>
+    <string name="option_aod_brightness_auto">自动</string>
+    <string name="option_aod_brightness_low">低</string>
+    <string name="option_aod_brightness_high">高</string>
+    <string name="summary_aod_brightness_full_aod">由全屏息屏控制</string>
     <string name="summary_shared_surfaces">适用于息屏和锁屏</string>
     <string name="choice_height">最大高度</string>
     <string name="section_song_information">歌曲信息</string>
     <string name="option_charcoal">深灰色</string>
     <string name="option_deep_purple">深紫色</string>
+    <string name="setting_no_lyrics_behavior">无歌词时</string>
+    <string name="option_no_lyrics_keep">显示音符占位</string>
+    <string name="option_no_lyrics_music_info">显示歌曲名称和艺人</string>
+    <string name="option_no_lyrics_restore_default">恢复系统默认显示</string>
+    <string name="action_open_root_manager">打开 Root 管理器</string>
+    <string name="toast_root_manager_not_found">未找到支持的 Root 管理器</string>
+    <string name="dialog_custom_keep_aod_title">自定义息屏保持时长</string>
+    <string name="dialog_custom_keep_aod_summary">输入 1 到 1440 分钟。</string>
+    <string name="duration_n_minutes">%1$d 分钟</string>
+    <string name="duration_n_hours">%1$d 小时</string>
+    <string name="duration_n_hours_m_minutes">%1$d 小时 %2$d 分钟</string>
 </resources>
