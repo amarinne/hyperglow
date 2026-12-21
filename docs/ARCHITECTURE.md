@@ -24,7 +24,7 @@ Spotify / Spicy EX
 
 All production packages form an acyclic directed graph (`0` package cycles, enforced in
 `:app:testDebugUnitTest` by `ArchitectureInvariantsTest` and verified via the matching standalone
-CLI checker `scripts/check_repo_invariants.py`):
+CLI checker `scripts/repo_invariants.py`):
 
 - **Zero-dependency floors:** `logging`, `customization`, `root.utils`, and `root.capability`
   (wire-compatible capability models and bundle codec).

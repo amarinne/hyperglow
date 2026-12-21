@@ -10,8 +10,20 @@ import org.junit.Test
 
 class CanvasCadenceDriverTest {
     @Test
+    fun explicitRateOverridesLineSweepAndAlsoLimitsKaraoke() {
+        val line = AodWakeContentProfile(lineSweep = true)
+        val words = AodWakeContentProfile(wordKaraoke = true)
+        assertEquals(41_666_667L, resolveContentAwareMinIntervalFloorNanos(true, line))
+        assertEquals(16_666_666L, resolveContentAwareMinIntervalFloorNanos(true, line, 60))
+        for (aod in listOf(true, false)) {
+            assertEquals(0L, resolveContentAwareMinIntervalFloorNanos(aod, words))
+            assertEquals(100_000_000L, resolveContentAwareMinIntervalFloorNanos(aod, words, 10))
+        }
+    }
+
+    @Test
     fun unthrottledAndXiaomiHandlerDriversKeepExpectedModeTagsAndInvalidationPolicy() {
-        val vsync = UnthrottledVsyncCadence()
+        val vsync = InteractiveVsyncCadence()
         assertEquals("vsync", vsync.modeTag)
         assertFalse(vsync.suppressesOffBeatInvalidation)
         assertEquals("", vsync.consumeDiagnosticSuffix())

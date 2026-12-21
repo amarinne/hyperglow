@@ -419,6 +419,9 @@ internal fun LyricLayoutScreen(
             item { SmallTitle(text = stringResource(R.string.section_effects)) }
             item {
                 SettingsCard {
+                    LyricFrameRateRow(selectedProfile.lyricFps, ::openChoice) { fps ->
+                        updateSelected { it.copy(lyricFps = fps) }
+                    }
                     AodChoiceRow(AodChoiceKind.WORD_ANIMATION, selectedProfile.animation) {
                         openChoice(
                             AodChoiceKind.WORD_ANIMATION,

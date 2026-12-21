@@ -18,6 +18,7 @@ Requires root, LSPosed and [Spicy EX](https://github.com/amarinne/spicy-ex).
 
 - Spicy EX lyrics on HyperOS lock screen and AOD, and Samsung One UI 7 AOD.
 - Line-, word- and syllable-synchronized karaoke.
+- Set the lyric frame rate separately for AOD and lock screen under **Effects**.
 - Transliteration and translation with Spicy EX.
 
 - AOD clock placement and burn-in movement.

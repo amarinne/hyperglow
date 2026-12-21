@@ -224,6 +224,7 @@ object CustomizationRepository {
         fontFamily = fontFamily,
         animation = animation,
         glow = glow,
+        lyricFps = lyricFps,
         lineSyncFillMode = lineSyncFillMode,
         overflow = overflow,
         adaptiveSectioning = adaptiveSectioning,

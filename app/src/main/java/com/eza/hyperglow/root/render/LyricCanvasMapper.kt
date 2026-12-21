@@ -56,6 +56,7 @@ internal fun LyricSnapshot.toAodCanvasContent(
     animationMode = if (textSizeMode == "credit") "Minimal" else profile?.animation ?: animationMode,
     glowMode = if (textSizeMode == "credit") "Off" else profile?.glow ?: glowMode,
     motionMode = normalizeAodMotion(motionMode),
+    lyricFps = profile?.lyricFps ?: 0,
     lineSyncFillMode = when (profile?.lineSyncFillMode) {
         "None",
         "Top to bottom",

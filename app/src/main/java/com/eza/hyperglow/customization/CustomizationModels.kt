@@ -2,6 +2,10 @@ package com.eza.hyperglow.customization
 
 import kotlinx.serialization.Serializable
 
+internal val lyricFrameRates = listOf(0, 10, 15, 30, 60)
+
+internal fun normalizeLyricFps(value: Int): Int = value.takeIf { it in lyricFrameRates } ?: 0
+
 @Serializable
 data class CustomizationDocument(
     val version: Int = CURRENT_CUSTOMIZATION_VERSION,
@@ -37,6 +41,7 @@ data class SurfaceProfile(
     val fontFamily: String = "spotify",
     val animation: String = "Gradient",
     val glow: String = "Off",
+    val lyricFps: Int = 0,
     val lineSyncFillMode: String = "Left to right (main only)",
     val overflow: String = "Wrap",
     val adaptiveSectioning: Boolean = true,
@@ -100,6 +105,7 @@ data class CompiledSurfaceProfile(
     val fontFamily: String,
     val animation: String,
     val glow: String,
+    val lyricFps: Int = 0,
     val lineSyncFillMode: String,
     val overflow: String,
     val adaptiveSectioning: Boolean,

@@ -69,6 +69,7 @@ internal data class AodCanvasContent(
     val animationMode: String,
     val glowMode: String,
     val motionMode: String,
+    val lyricFps: Int = 0,
     val lineSyncFillMode: String,
     val overflowMode: String,
     val transitionMode: String,

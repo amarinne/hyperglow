@@ -20,6 +20,21 @@ import org.junit.Test
 
 class SceneCompilerTest {
     @Test
+    fun lyricFrameRateSurvivesExportAndValidationPerSurface() {
+        val document = SceneCompiler.safeDefaultDocument()
+        for (fps in listOf(0, 10, 15, 30, 60, -1, 999)) {
+            val source = document.copy(profiles = document.profiles.mapValues { (surface, profile) ->
+                profile.copy(lyricFps = if (surface == SceneCompiler.SURFACE_AOD) fps else 15)
+            })
+            val decoded = SceneCompiler.decodeDocument(SceneCompiler.json.encodeToString(source))!!
+            val compiled = SceneCompiler.compile(decoded)
+            val validated = SystemUiCustomizationValidator.validate(compiled)!!
+            assertEquals(if (fps in 0..60) fps else 0, validated.profiles.getValue(SceneCompiler.SURFACE_AOD).lyricFps)
+            assertEquals(15, validated.profiles.getValue(SceneCompiler.SURFACE_LOCKSCREEN).lyricFps)
+        }
+    }
+
+    @Test
     fun lockscreenOverlapChoicesNormalizeToSafePlacement() {
         for (legacy in listOf("behind_system", "hide_optional", "unknown")) {
             val document = SceneCompiler.safeDefaultDocument()

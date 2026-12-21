@@ -173,6 +173,8 @@
     <string name="setting_lyric_size">歌词大小</string>
     <string name="choice_font">字体</string>
     <string name="section_effects">效果</string>
+    <string name="choice_lyric_fps">歌词帧率</string>
+    <string name="lyric_fps_value">%1$d fps</string>
     <string name="choice_word_animation">单词动画</string>
     <string name="choice_glow">发光</string>
     <string name="choice_line_progress_effect">整行进度效果</string>
@@ -364,7 +366,6 @@
     <string name="setting_active_track">当前歌曲</string>
     <string name="status_no_track">没有正在播放的歌曲</string>
     <string name="setting_aod_brightness">息屏亮度</string>
-    <string name="option_aod_brightness_auto">自动</string>
     <string name="option_aod_brightness_low">低</string>
     <string name="option_aod_brightness_high">高</string>
     <string name="summary_aod_brightness_full_aod">由全屏息屏控制</string>

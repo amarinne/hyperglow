@@ -187,6 +187,8 @@
     <string name="setting_lyric_size">Lyric size</string>
     <string name="choice_font">Font</string>
     <string name="section_effects">Effects</string>
+    <string name="choice_lyric_fps">Lyric frame rate</string>
+    <string name="lyric_fps_value">%1$d fps</string>
     <string name="choice_word_animation">Word animation</string>
     <string name="choice_glow">Glow</string>
     <string name="choice_line_progress_effect">Line progress effect</string>
@@ -366,7 +368,6 @@
     <string name="setting_active_track">Active track</string>
     <string name="status_no_track">No active track</string>
     <string name="setting_aod_brightness">AOD brightness</string>
-    <string name="option_aod_brightness_auto">Auto</string>
     <string name="option_aod_brightness_low">Low</string>
     <string name="option_aod_brightness_high">High</string>
     <string name="summary_aod_brightness_full_aod">Managed by Full-screen AOD</string>

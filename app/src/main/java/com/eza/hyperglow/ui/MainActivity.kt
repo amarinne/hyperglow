@@ -386,6 +386,9 @@ private fun SurfaceAppearanceSettings(session: SettingsSession, surface: String)
     }
     SmallTitle(text = stringResource(R.string.section_effects))
     SettingsCard {
+        LyricFrameRateRow(profile.lyricFps, ::choose) { fps ->
+            update { it.copy(lyricFps = fps) }
+        }
         AodChoiceRow(AodChoiceKind.WORD_ANIMATION, profile.animation) {
             choose(AodChoiceKind.WORD_ANIMATION, listOf("Minimal", "Gradient"), profile.animation) { value -> update { it.copy(animation = value) } }
         }
@@ -788,7 +791,7 @@ private fun HomeScreen(
                                 SegmentedPreference(
                                     title = stringResource(R.string.setting_aod_brightness),
                                     options = listOf(
-                                        stringResource(R.string.option_aod_brightness_auto),
+                                        stringResource(R.string.option_default),
                                         stringResource(R.string.option_aod_brightness_low),
                                         stringResource(R.string.option_aod_brightness_high)
                                     ),

@@ -225,8 +225,8 @@ class ArchitectureInvariantsTest {
             // Docs classification & private markers (synthetic fixture; no real personal markers)
             write(
                 tempRoot,
-                "scripts/deploy-public-mirror.sh",
-                "PUBLIC_DOCS=(\n  ARCHITECTURE.md\n)\n"
+                "release.toml",
+                "[mirror]\nexport = [\"app\", \"docs/ARCHITECTURE.md\"]\n"
             )
             write(
                 tempRoot,
@@ -758,16 +758,15 @@ class ArchitectureInvariantsTest {
 
     private fun checkDocsClassificationAndPrivacy(repoRoot: File?): List<String> {
         if (repoRoot == null || !repoRoot.isDirectory) return emptyList()
-        val deployScript = File(repoRoot, "scripts/deploy-public-mirror.sh")
-        if (!deployScript.isFile) return emptyList()
+        val releaseConfig = File(repoRoot, "release.toml")
+        if (!releaseConfig.isFile) return emptyList()
 
         val violations = mutableListOf<String>()
         val markerPatterns = loadPrivateMarkerPatterns(repoRoot)
         if (markerPatterns.isEmpty()) {
             violations.add("private-markers-missing: scripts/private-markers.txt missing or empty")
         }
-        val block = PUBLIC_DOCS_BLOCK_REGEX.find(deployScript.readText())?.groupValues?.get(1).orEmpty()
-        val publicDocs = block.trim().split(Regex("""\s+""")).filter { it.isNotEmpty() }.toSet()
+        val publicDocs = PUBLIC_DOC_EXPORT_REGEX.findAll(releaseConfig.readText()).map { it.groupValues[1] }.toSet()
         val docsDir = File(repoRoot, "docs")
         if (docsDir.isDirectory) {
             docsDir.listFiles()
@@ -776,7 +775,7 @@ class ArchitectureInvariantsTest {
                 ?.forEach { md ->
                     if (md.name !in publicDocs) {
                         violations.add(
-                            "docs-classification: docs/${md.name} is not listed in PUBLIC_DOCS"
+                            "docs-classification: docs/${md.name} is not exported in release.toml"
                         )
                     }
                 }
@@ -839,7 +838,7 @@ class ArchitectureInvariantsTest {
         private val FORBIDDEN_SYSTEMUI_SYMBOLS_REGEX = Regex(
             """\b(?:SharedPreferences|getSharedPreferences|CustomizationRepository|AodRenderPreferences|DiagnosticLoggingPreferences|SpicyLyricBridge\w*)\b"""
         )
-        private val PUBLIC_DOCS_BLOCK_REGEX = Regex("""PUBLIC_DOCS=\(([^)]*)\)""", RegexOption.DOT_MATCHES_ALL)
+        private val PUBLIC_DOC_EXPORT_REGEX = Regex(""""docs/([^"/=]+\.md)"""")
 
         private val PINNED_AIDL_METHOD_PREFIXES: Map<String, List<String>> = mapOf(
             "com/eza/hyperglow/aod/IAodLyricBridge.aidl" to listOf(

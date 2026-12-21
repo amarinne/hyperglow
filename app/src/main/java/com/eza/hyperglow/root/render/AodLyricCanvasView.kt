@@ -25,7 +25,7 @@ internal class AodLyricCanvasView(
     context: Context,
     private val surfaceKind: LyricSurfaceKind = LyricSurfaceKind.AOD,
     private val verifiedDozeHost: Boolean = false,
-    private val cadenceDriver: CanvasCadenceDriver = UnthrottledVsyncCadence()
+    private val cadenceDriver: CanvasCadenceDriver = InteractiveVsyncCadence()
 ) : View(context) {
     enum class Alignment { START, CENTER, END }
 
@@ -256,7 +256,7 @@ internal class AodLyricCanvasView(
                 nextContent.speed
             )
             syncCadence()
-            if (!cadenceGate.isActive || !cadenceDriver.suppressesOffBeatInvalidation) invalidate()
+            if (!cadenceGate.isActive || (content.lyricFps == 0 && !cadenceDriver.suppressesOffBeatInvalidation)) invalidate()
             return
         }
         val lineChanged = this.content.original.isNotBlank() &&
@@ -317,7 +317,7 @@ internal class AodLyricCanvasView(
         currentRenderStyle = captureRenderStyle()
         rebuildLayout()
         syncCadence()
-        if (!cadenceGate.isActive || !cadenceDriver.suppressesOffBeatInvalidation) invalidate()
+        if (!cadenceGate.isActive || (content.lyricFps == 0 && !cadenceDriver.suppressesOffBeatInvalidation)) invalidate()
     }
 
     /**
@@ -2329,7 +2329,8 @@ internal class AodLyricCanvasView(
     private fun scheduleFrame(delayMs: Long) {
         val floorNanos = resolveContentAwareMinIntervalFloorNanos(
             isAodSurface = surfaceKind == LyricSurfaceKind.AOD,
-            profile = wakeContentProfile()
+            profile = wakeContentProfile(),
+            lyricFps = content.lyricFps
         )
         cadenceDriver.scheduleNext(
             view = this,

@@ -31,5 +31,10 @@ internal const val LINE_SWEEP_ONLY_MIN_INTERVAL_NANOS = 41_666_667L
 
 internal fun resolveContentAwareMinIntervalFloorNanos(
     isAodSurface: Boolean,
-    profile: AodWakeContentProfile
-): Long = if (isAodSurface && profile.lineSweepOnly) LINE_SWEEP_ONLY_MIN_INTERVAL_NANOS else 0L
+    profile: AodWakeContentProfile,
+    lyricFps: Int = 0
+): Long = when {
+    lyricFps > 0 -> 1_000_000_000L / lyricFps
+    isAodSurface && profile.lineSweepOnly -> LINE_SWEEP_ONLY_MIN_INTERVAL_NANOS
+    else -> 0L
+}

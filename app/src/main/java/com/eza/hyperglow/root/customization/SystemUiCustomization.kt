@@ -7,6 +7,7 @@ import com.eza.hyperglow.customization.CompiledSurfaceProfile
 import com.eza.hyperglow.customization.SceneCompiler
 import com.eza.hyperglow.customization.WidgetSpec
 import com.eza.hyperglow.customization.MAX_LYRIC_TEXT_SIZE_PERCENT
+import com.eza.hyperglow.customization.normalizeLyricFps
 import com.eza.hyperglow.customization.normalizeCardAlpha
 import com.eza.hyperglow.customization.normalizeCardColor
 import com.eza.hyperglow.customization.normalizePaletteValue
@@ -142,6 +143,7 @@ internal object SystemUiCustomizationValidator {
                 else -> "Gradient"
             },
             glow = if (profile.glow == "On") "On" else "Off",
+            lyricFps = normalizeLyricFps(profile.lyricFps),
             lineSyncFillMode = normalizeLineSyncFillMode(profile.lineSyncFillMode),
             overflow = if (profile.overflow == "Clip") "Clip" else "Wrap",
             backgroundStyle = if (!aod && profile.backgroundStyle == "card") "card" else "none",

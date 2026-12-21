@@ -196,6 +196,20 @@ internal fun String.toComposeColorOrNull(): ComposeColor? = runCatching {
 }.getOrNull()
 
 @Composable
+internal fun LyricFrameRateRow(
+    fps: Int,
+    choose: (AodChoiceKind, List<String>, String, (String) -> Unit) -> Unit,
+    onSelect: (Int) -> Unit
+) {
+    val kind = AodChoiceKind.LYRIC_FPS
+    AodChoiceRow(kind, fps.toString()) {
+        choose(kind, com.eza.hyperglow.customization.lyricFrameRates.map { it.toString() }, fps.toString()) {
+            onSelect(it.toInt())
+        }
+    }
+}
+
+@Composable
 internal fun AodChoiceRow(kind: AodChoiceKind, value: String, onClick: () -> Unit) {
     val context = LocalContext.current
     val colorSample = if (kind == AodChoiceKind.LYRIC_COLOR || kind == AodChoiceKind.METADATA_COLOR || kind == AodChoiceKind.CARD_COLOR) {
@@ -495,6 +509,8 @@ internal fun choiceDisplayLabel(
         "Bold" -> R.string.option_bold
         else -> R.string.option_medium
     })
+    AodChoiceKind.LYRIC_FPS -> if (value == "0") context.getString(R.string.option_default)
+        else context.getString(R.string.lyric_fps_value, value.toInt())
     AodChoiceKind.WORD_ANIMATION -> context.getString(
         if (value == "Minimal") R.string.option_minimal else R.string.option_gradient
     )
@@ -531,6 +547,7 @@ internal enum class AodChoiceKind(@param:StringRes val titleRes: Int) {
     SONG_INFO_LAYOUT(R.string.choice_song_info_layout),
     TEXT_WEIGHT(R.string.choice_text_weight),
     FONT(R.string.choice_font),
+    LYRIC_FPS(R.string.choice_lyric_fps),
     WORD_ANIMATION(R.string.choice_word_animation),
     GLOW(R.string.choice_glow),
     LINE_PROGRESS(R.string.choice_line_progress_effect),

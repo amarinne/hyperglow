@@ -169,6 +169,7 @@ object SceneCompiler {
                 else -> "Gradient"
             },
             glow = if (profile.glow == "On") "On" else "Off",
+            lyricFps = normalizeLyricFps(profile.lyricFps),
             lineSyncFillMode = normalizeLineSyncFillMode(profile.lineSyncFillMode),
             overflow = if (profile.overflow == "Clip") "Clip" else "Wrap",
             adaptiveSectioning = profile.adaptiveSectioning,

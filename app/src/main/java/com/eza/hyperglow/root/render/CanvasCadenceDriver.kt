@@ -169,31 +169,8 @@ internal interface CanvasCadenceDriver {
     fun consumeDiagnosticSuffix(): String = ""
 }
 
-/** Default lockscreen/interactive driver: schedules directly on the next animation VSync. */
-internal class UnthrottledVsyncCadence : CanvasCadenceDriver {
-    override val modeTag: String = "vsync"
-    override val suppressesOffBeatInvalidation: Boolean = false
-
-    private var tickCallback: (() -> Unit)? = null
-    private val frameRunnable = Runnable { tickCallback?.invoke() }
-
-    override fun scheduleNext(
-        view: View,
-        delayMs: Long,
-        isActive: () -> Boolean,
-        onInactive: () -> Unit,
-        onTick: () -> Unit,
-        minIntervalFloorNanos: Long
-    ) {
-        tickCallback = onTick
-        view.postOnAnimation(frameRunnable)
-    }
-
-    override fun cancel(view: View) {
-        view.removeCallbacks(frameRunnable)
-        tickCallback = null
-    }
-}
+/** Interactive surfaces follow display VSync unless the profile limits animation. */
+internal class InteractiveVsyncCadence : PacedVsyncCadence(0L)
 
 /**
  * Host-neutral Choreographer-paced doze cadence with post-draw BufferQueue backpressure draining.
@@ -236,7 +213,8 @@ internal open class PacedVsyncCadence(
         }
         val effectiveInterval = maxOf(
             backpressureTracker.effectiveMinIntervalNanos(),
-            requestedMinIntervalFloorNanos
+            // Allow for fractional display clocks (e.g. 59.94 Hz) and timestamp rounding.
+            requestedMinIntervalFloorNanos - 500_000L
         )
         if (!shouldDrawOnVsyncFrame(frameTimeNanos, lastDrawnFrameTimeNanos, effectiveInterval)) {
             postVsyncCallback()
