@@ -59,8 +59,8 @@ android {
         // plugin seam this module hooks. Nothing in the module needs API 33.
         minSdk = 31
         targetSdk = 37
-        versionCode = 287
-        versionName = "0.4.8"
+        versionCode = 293
+        versionName = "0.4.14"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField(
             "String",

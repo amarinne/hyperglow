@@ -1,6 +1,9 @@
 package com.eza.hyperglow.root.xiaomi.transition
 
 import android.os.SystemClock
+import com.eza.hyperglow.root.capability.HookInstallOutcome
+import com.eza.hyperglow.root.capability.HookInstallTarget
+import com.eza.hyperglow.root.platform.HostCapabilityRegistry
 import com.eza.hyperglow.root.platform.HookLogger
 import com.eza.hyperglow.root.platform.HookRegistry
 import com.eza.hyperglow.root.platform.loaderTag
@@ -21,6 +24,7 @@ internal object LinkageTransitionHook {
 
     fun install(module: XposedModule, classLoader: ClassLoader) {
         if (!hookedClassLoaders.add(classLoader)) return
+        var anyInstalled = false
         val primary = SymbolResolver.resolveMethod(
             classLoader,
             FEATURE_ID,
@@ -37,6 +41,7 @@ internal object LinkageTransitionHook {
             runCatching {
                 HookRegistry.hook(module, FEATURE_ID, primary, PrimaryHooker)
             }.onSuccess {
+                anyInstalled = true
                 HookLogger.i(TAG, "Primary linkage direction hook installed loader=${loaderTag(classLoader)}")
             }.onFailure {
                 HookLogger.w(TAG, "Primary linkage direction hook failed", it)
@@ -59,14 +64,29 @@ internal object LinkageTransitionHook {
                 "Fallback linkage seam unresolved $ANIMATION_HELPER_CLASS#doAnimationToAod " +
                     "loader=${loaderTag(classLoader)}"
             )
-            return
+        } else {
+            runCatching {
+                HookRegistry.hook(module, FEATURE_ID, fallback, FallbackHooker)
+            }.onSuccess {
+                anyInstalled = true
+                HookLogger.i(TAG, "Fallback linkage direction hook installed loader=${loaderTag(classLoader)}")
+            }.onFailure {
+                HookLogger.w(TAG, "Fallback linkage direction hook failed", it)
+            }
         }
-        runCatching {
-            HookRegistry.hook(module, FEATURE_ID, fallback, FallbackHooker)
-        }.onSuccess {
-            HookLogger.i(TAG, "Fallback linkage direction hook installed loader=${loaderTag(classLoader)}")
-        }.onFailure {
-            HookLogger.w(TAG, "Fallback linkage direction hook failed", it)
+        val hostPresent = primary != null || fallback != null ||
+            SymbolResolver.resolveClass(classLoader, FEATURE_ID, CONTROLLER_CLASS) != null ||
+            SymbolResolver.resolveClass(classLoader, FEATURE_ID, ANIMATION_HELPER_CLASS) != null
+        if (anyInstalled) {
+            HostCapabilityRegistry.recordHookInstall(
+                HookInstallTarget.LINKAGE_TRANSITION,
+                HookInstallOutcome.INSTALLED
+            )
+        } else if (hostPresent) {
+            HostCapabilityRegistry.recordHookInstall(
+                HookInstallTarget.LINKAGE_TRANSITION,
+                HookInstallOutcome.FAILED
+            )
         }
     }
 

@@ -215,6 +215,54 @@ class DiagnosticContractTest {
     }
 
     @Test
+    fun reportRoundTripPreservesHookOutcomesAndPresentationStatusAndRejectsInvalidValues() {
+        val report = sampleReport().let {
+            it.copy(
+                productMetadata = it.productMetadata.copy(
+                    profileState = "available",
+                    hookInstallOutcomes = mapOf(
+                        "aod_surface" to "installed",
+                        "aod_brightness" to "failed",
+                        "aod_position" to "failed"
+                    ),
+                    presentationStatus = DiagnosticPresentationStatus(
+                        aodSurfaceAttached = true,
+                        aodFirstFrameRendered = false,
+                        lockscreenSurfaceAttached = false,
+                        lockscreenFirstFrameRendered = false,
+                        evidenceMarkers = listOf("aod_surface_attached")
+                    )
+                )
+            )
+        }
+
+        val encoded = DiagnosticReportCodec.encode(report)
+        val decoded = DiagnosticReportCodec.decodeOrNull(encoded)
+        assertEquals(report, decoded)
+
+        val issue = buildHyperGlowGitHubIssue(report)
+        assertTrue(issue.body.contains("aod_brightness"))
+        assertTrue(issue.body.contains("aod_position"))
+        assertTrue(issue.body.contains("AOD attached=true frame=false"))
+
+        val invalidOutcome = report.copy(
+            productMetadata = report.productMetadata.copy(
+                hookInstallOutcomes = mapOf("aod_position" to "bogus")
+            )
+        )
+        assertFalse(DiagnosticReportCodec.isValidReport(invalidOutcome))
+
+        val invalidMarker = report.copy(
+            productMetadata = report.productMetadata.copy(
+                presentationStatus = report.productMetadata.presentationStatus.copy(
+                    evidenceMarkers = listOf("Bad Marker!")
+                )
+            )
+        )
+        assertFalse(DiagnosticReportCodec.isValidReport(invalidMarker))
+    }
+
+    @Test
     fun parseGetpropOutputExtractsOrderedNonBlankXiaomiProperties() {
         val raw = """
             [ro.product.mod_device]: [houji_global]

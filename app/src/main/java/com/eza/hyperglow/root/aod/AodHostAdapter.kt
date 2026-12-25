@@ -125,6 +125,12 @@ internal interface AodHostAdapter {
 
     fun onHideCompleted(root: ViewGroup?, wasVisible: Boolean, pulse: Boolean) = Unit
 
+    /**
+     * Gets one redraw of an otherwise still scene onto a dozing panel, with the shortest draw lock
+     * that does it. A no-op while renewal already keeps the panel accepting frames.
+     */
+    fun presentStaticFrame(root: ViewGroup)
+
     fun isStockContentHidden(): Boolean
 
     fun reassertStockSuppression() = Unit

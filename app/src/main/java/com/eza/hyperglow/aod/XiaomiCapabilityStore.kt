@@ -2,10 +2,14 @@ package com.eza.hyperglow.aod
 
 import android.content.Context
 import android.os.Bundle
+import com.eza.hyperglow.root.capability.HookInstallOutcome
+import com.eza.hyperglow.root.capability.HookInstallTarget
+import com.eza.hyperglow.root.capability.SurfacePresentationStatus
 import com.eza.hyperglow.root.capability.XiaomiCapability
 import com.eza.hyperglow.root.capability.XiaomiCapabilityBundleCodec
 import com.eza.hyperglow.root.capability.XiaomiProfileState
 import com.eza.hyperglow.root.capability.XiaomiSymbolProbe
+import com.eza.hyperglow.root.capability.isValidPresentationMarker
 
 internal enum class XiaomiRuntimeSupportState(val displayName: String) {
     NO_SYSTEM_UI_REPORT("No SystemUI report"),
@@ -29,12 +33,25 @@ internal data class StoredXiaomiCapabilityReport(
     val profileState: XiaomiProfileState = XiaomiProfileState.UNSUPPORTED_PROFILE,
     val experimentalModeActive: Boolean = false,
     val rawProbes: Map<String, Boolean> = emptyMap(),
+    val hookInstallOutcomes: Map<String, String> = emptyMap(),
+    val presentationMarkers: Set<String> = emptySet(),
     val summary: String = "No SystemUI capability report yet"
 ) {
     val hasReport: Boolean
         get() = protocolVersion in 1..XiaomiCapabilityBundleCodec.CURRENT_PROTOCOL
 
     fun has(capability: XiaomiCapability): Boolean = hasReport && capability.name in capabilities
+
+    val presentationStatus: SurfacePresentationStatus
+        get() = SurfacePresentationStatus.fromMarkers(presentationMarkers)
+
+    val failedHooks: Set<String>
+        get() = hookInstallOutcomes
+            .filterValues { it == HookInstallOutcome.FAILED.wireValue }
+            .keys
+
+    fun isHookHealthy(target: HookInstallTarget): Boolean =
+        hookInstallOutcomes[target.wireKey] != HookInstallOutcome.FAILED.wireValue
 
     fun supportState(): XiaomiRuntimeSupportState = when {
         !hasReport -> XiaomiRuntimeSupportState.NO_SYSTEM_UI_REPORT
@@ -84,6 +101,10 @@ internal fun shouldIgnorePartialAodDowngrade(
     incomingAodVersion == existingAodVersion &&
     existingAgeMs in 0..graceMs
 
+/** Drops names another build stored, which the diagnostic report validator would reject. */
+internal fun knownCapabilityNames(stored: Set<String>): Set<String> =
+    XiaomiCapability.entries.mapNotNullTo(linkedSetOf()) { it.name.takeIf(stored::contains) }
+
 internal object XiaomiCapabilityStore {
     internal const val PREFS = "xiaomi_capabilities"
 
@@ -109,6 +130,10 @@ internal object XiaomiCapabilityStore {
         val reportedAt = report.reportedAtUtcMillis.takeIf { it > 0L } ?: now
         val probeNames = report.rawProbes.keys.map { it.name }.toSet()
         val presentProbes = report.rawProbes.filterValues { it }.keys.map { it.name }.toSet()
+        val encodedHooks = report.hookInstallOutcomes.entries
+            .mapTo(linkedSetOf()) { "${it.key.wireKey}=${it.value.wireValue}" }
+        val presentationMarkers = report.presentationStatus.evidenceMarkers
+            .filterTo(linkedSetOf(), ::isValidPresentationMarker)
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putInt(KEY_PROTOCOL, report.protocolVersion)
             .putLong(KEY_REPORTED_AT, reportedAt)
@@ -120,6 +145,8 @@ internal object XiaomiCapabilityStore {
             .putBoolean(KEY_EXPERIMENTAL_ACTIVE, report.experimentalModeActive)
             .putStringSet(KEY_PROBE_NAMES, probeNames)
             .putStringSet(KEY_PRESENT_PROBES, presentProbes)
+            .putStringSet(KEY_HOOK_OUTCOMES, encodedHooks)
+            .putStringSet(KEY_PRESENTATION_MARKERS, presentationMarkers)
             .putString(KEY_SUMMARY, report.summary())
             .apply()
     }
@@ -131,12 +158,29 @@ internal object XiaomiCapabilityStore {
             .filterTo(linkedSetOf()) { name ->
                 XiaomiSymbolProbe.entries.any { it.name == name }
             }
+        val capabilities = knownCapabilityNames(
+            prefs.getStringSet(KEY_CAPABILITIES, emptySet()).orEmpty()
+        )
         val presentProbes = prefs.getStringSet(KEY_PRESENT_PROBES, emptySet()).orEmpty()
+        val hookOutcomes = LinkedHashMap<String, String>()
+        prefs.getStringSet(KEY_HOOK_OUTCOMES, emptySet()).orEmpty().forEach { entry ->
+            val sep = entry.indexOf('=')
+            if (sep <= 0 || sep >= entry.lastIndex) return@forEach
+            val key = entry.substring(0, sep)
+            val value = entry.substring(sep + 1)
+            if (HookInstallTarget.fromWireKey(key) != null &&
+                HookInstallOutcome.fromWireValue(value) != null
+            ) {
+                hookOutcomes[key] = value
+            }
+        }
+        val presentationMarkers = prefs.getStringSet(KEY_PRESENTATION_MARKERS, emptySet()).orEmpty()
+            .filterTo(linkedSetOf(), ::isValidPresentationMarker)
         val profileState = XiaomiProfileState.fromWireValue(
             prefs.getString(KEY_PROFILE_STATE, "").orEmpty()
         ) ?: legacyProfileState(
             verifiedRuntimeProfile = prefs.getBoolean(KEY_VERIFIED, false),
-            capabilities = prefs.getStringSet(KEY_CAPABILITIES, emptySet()).orEmpty()
+            capabilities = capabilities
         )
         return StoredXiaomiCapabilityReport(
             protocolVersion = protocolVersion,
@@ -144,10 +188,12 @@ internal object XiaomiCapabilityStore {
             systemUiVersion = prefs.getString(KEY_SYSTEM_UI, "unknown").orEmpty(),
             aodVersion = prefs.getString(KEY_AOD, "unknown").orEmpty(),
             verifiedRuntimeProfile = prefs.getBoolean(KEY_VERIFIED, false),
-            capabilities = prefs.getStringSet(KEY_CAPABILITIES, emptySet()).orEmpty(),
+            capabilities = capabilities,
             profileState = profileState,
             experimentalModeActive = prefs.getBoolean(KEY_EXPERIMENTAL_ACTIVE, false),
             rawProbes = probeNames.associateWith { it in presentProbes },
+            hookInstallOutcomes = hookOutcomes,
+            presentationMarkers = presentationMarkers,
             summary = prefs.getString(KEY_SUMMARY, "No SystemUI capability report yet").orEmpty()
         )
     }
@@ -178,5 +224,7 @@ internal object XiaomiCapabilityStore {
     private const val KEY_EXPERIMENTAL_ACTIVE = "experimental_active"
     private const val KEY_PROBE_NAMES = "probe_names"
     private const val KEY_PRESENT_PROBES = "present_probes"
+    private const val KEY_HOOK_OUTCOMES = "hook_install_outcomes"
+    private const val KEY_PRESENTATION_MARKERS = "presentation_markers"
     private const val KEY_SUMMARY = "summary"
 }

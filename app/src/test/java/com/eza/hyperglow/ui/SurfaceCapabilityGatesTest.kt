@@ -1,8 +1,11 @@
 package com.eza.hyperglow.ui
 
 import com.eza.hyperglow.aod.StoredXiaomiCapabilityReport
+import com.eza.hyperglow.root.capability.HookInstallOutcome
+import com.eza.hyperglow.root.capability.HookInstallTarget
 import com.eza.hyperglow.root.capability.XiaomiCapability
 import com.eza.hyperglow.root.capability.XiaomiProfileState
+import com.eza.hyperglow.root.capability.XiaomiSymbolProbe
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -70,6 +73,53 @@ class SurfaceCapabilityGatesTest {
         assertTrue(gates.aodLifetime)
         assertFalse(gates.aodBrightness)
         assertTrue(gates.aodBrightnessBlockedByFullAod)
+    }
+
+    @Test
+    fun failedBrightnessAndPositionHooksDisableTheirFeatureGates() {
+        val report = StoredXiaomiCapabilityReport(
+            protocolVersion = 2,
+            capabilities = setOf(
+                XiaomiCapability.AOD_SURFACE.name,
+                XiaomiCapability.AOD_LIFETIME_GUARD.name
+            ),
+            profileState = XiaomiProfileState.AVAILABLE,
+            rawProbes = mapOf(
+                XiaomiSymbolProbe.AOD_BRIGHTNESS.name to true,
+                XiaomiSymbolProbe.AOD_POSITION_UPDATE.name to true
+            ),
+            hookInstallOutcomes = mapOf(
+                HookInstallTarget.AOD_BRIGHTNESS.wireKey to HookInstallOutcome.FAILED.wireValue,
+                HookInstallTarget.AOD_POSITION.wireKey to HookInstallOutcome.FAILED.wireValue
+            )
+        )
+        val gates = resolveSurfaceCapabilityGates(report)
+
+        assertTrue(gates.aodSurface)
+        assertTrue(gates.aodLifetime)
+        assertFalse(gates.aodBrightness)
+        assertFalse(gates.aodBrightnessBlockedByFullAod)
+        assertFalse(gates.aodPositionFollowing)
+    }
+
+    @Test
+    fun movementIntervalShowsOnlyWhereItMovesSomething() {
+        val xiaomi = resolveSurfaceCapabilityGates(
+            report(XiaomiCapability.AOD_SURFACE, XiaomiCapability.AOD_POSITION_UPDATES)
+        )
+        val samsung = resolveSurfaceCapabilityGates(report(XiaomiCapability.AOD_SURFACE))
+        val unsupported = resolveSurfaceCapabilityGates(StoredXiaomiCapabilityReport())
+
+        // Stock content hidden: the lyrics shift whatever clock placement is stored.
+        assertTrue(xiaomi.usesMovementInterval(true, false, "static_top"))
+        assertTrue(samsung.usesMovementInterval(true, false, "static_top"))
+        assertFalse(unsupported.usesMovementInterval(true, true, "six_zone"))
+
+        // Stock content shown: only a moving clock placement uses it.
+        assertTrue(xiaomi.usesMovementInterval(false, true, "six_zone"))
+        assertFalse(xiaomi.usesMovementInterval(false, true, "static_bottom"))
+        assertFalse(xiaomi.usesMovementInterval(false, false, "six_zone"))
+        assertFalse(samsung.usesMovementInterval(false, true, "six_zone"))
     }
 
     private fun report(vararg capabilities: XiaomiCapability) = StoredXiaomiCapabilityReport(

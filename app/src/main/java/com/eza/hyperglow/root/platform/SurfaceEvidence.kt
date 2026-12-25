@@ -18,6 +18,11 @@ internal object SurfaceEvidence {
     fun once(name: String) {
         if (!reported.add(name)) return
         HookLogger.bootstrap(TAG, name)
+        HostCapabilityRegistry.recordPresentationMarker(name)
+    }
+
+    internal fun resetForTest() {
+        reported.clear()
     }
 
     private const val TAG = "SurfaceEvidence"

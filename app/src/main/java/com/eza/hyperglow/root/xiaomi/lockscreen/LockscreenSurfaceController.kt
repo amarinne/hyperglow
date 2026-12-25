@@ -20,11 +20,15 @@ import com.eza.hyperglow.customization.DEFAULT_CARD_COLOR
 import com.eza.hyperglow.customization.SceneCompiler
 import com.eza.hyperglow.customization.normalizeCardColor
 import com.eza.hyperglow.root.aod.AodSurfaceController
+import com.eza.hyperglow.root.aod.SystemDrawWakeLease
+import com.eza.hyperglow.root.capability.FULL_SCREEN_AOD_FIRST_FRAME
 import com.eza.hyperglow.root.capability.XiaomiCapability
-import com.eza.hyperglow.root.platform.HostCapabilityRegistry
 import com.eza.hyperglow.root.platform.HookLogger
+import com.eza.hyperglow.root.platform.HostCapabilityRegistry
 import com.eza.hyperglow.root.platform.SurfaceEvidence
+import com.eza.hyperglow.root.platform.preDrawRegistration
 import com.eza.hyperglow.root.platform.readHierarchyField
+import com.eza.hyperglow.root.platform.unregisterFrom
 import com.eza.hyperglow.root.projection.LYRIC_SNAPSHOT_FRESH_MS
 import com.eza.hyperglow.root.projection.LyricKeepAliveSignal
 import com.eza.hyperglow.root.projection.LyricRenderContent
@@ -50,6 +54,7 @@ import com.eza.hyperglow.root.surface.PlacementEnvironment
 import com.eza.hyperglow.root.surface.PlacementRect
 import com.eza.hyperglow.root.surface.ResolvedPlacement
 import com.eza.hyperglow.root.surface.WidgetMeasurement
+import com.eza.hyperglow.root.xiaomi.model.DozeSwitchingCadence
 import com.eza.hyperglow.root.xiaomi.model.LinkageSceneRole
 import com.eza.hyperglow.root.xiaomi.model.TransitionRect
 import com.eza.hyperglow.root.xiaomi.transition.LinkageSurface
@@ -190,6 +195,14 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
     private var sceneRole = LinkageSceneRole.INACTIVE
     private var handoffActive = false
     private var transitionFailedHidden = false
+    /** Full-screen AOD: the dozing keyguard is the AOD and this surface renders it. */
+    private var dozeDelegated = false
+    private val dozeDrawLease = SystemDrawWakeLease(
+        logTag = TAG,
+        mainHandlerProvider = { mainHandler },
+        rootProvider = { hostRef.get() },
+        isSceneActiveProvider = ::isSceneActive
+    )
     private val reverseAnchorGate = LockscreenAnchorStabilityGate(
         REVERSE_ANCHOR_MINIMUM_DELAY_MS,
         REVERSE_ANCHOR_QUIET_PERIOD_MS,
@@ -232,6 +245,7 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
         }
         true
     }
+    private val notificationPreDrawRegistration = preDrawRegistration(notificationPreDrawListener)
     private val reverseAnchorProbe = object : Runnable {
         override fun run() {
             if (!reverseAnchorGateActive) return
@@ -370,6 +384,7 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
     override fun onLyricKeepAlive(signal: LyricKeepAliveSignal) {
         latestSnapshot = latestSnapshot?.copy(
             updatedAtElapsedMs = signal.updatedAtElapsedMs,
+            keepAlive = signal.keepAlive,
             playbackActive = signal.playbackActive,
             pauseRetentionEligible = signal.pauseRetentionEligible
         )
@@ -412,7 +427,8 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
     private fun requestRefresh() {
         if (!refreshGate.request()) return
         val owner = surface ?: hostRef.get()
-        if (owner != null && owner.isAttachedToWindow) {
+        // HyperOS throttles Choreographer in doze, so a dozing refresh runs on the Handler.
+        if (owner != null && owner.isAttachedToWindow && !dozeDelegated) {
             refreshPostOwner = WeakReference(owner)
             owner.postOnAnimation(refreshFrame)
         } else {
@@ -475,7 +491,8 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
             latestSnapshot,
             retainedMediaSnapshot,
             mediaPlayerPresent,
-            transitionSourceActive = handoffActive &&
+            // The dozing keyguard may hide its media card; AOD lyrics never depended on one.
+            transitionSourceActive = dozeDelegated || handoffActive &&
                 sceneRole == LinkageSceneRole.TRANSITION_SOURCE
         )
         val wasVisible = directSurface.visibility == View.VISIBLE && canvas.visibility == View.VISIBLE
@@ -511,7 +528,7 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
         }
         val visible = baseVisible && anchorReady
         directSurface.keepScreenOn = shouldKeepLockscreenAwake(
-            enabled = customization?.lockscreenKeepAwake == true,
+            enabled = customization?.lockscreenKeepAwake == true && !dozeDelegated,
             visible = visible,
             bouncerShowing = visibilityInputs.bouncerShowing,
             mediaPlayerPresent = mediaPlayerPresent,
@@ -570,6 +587,8 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
             } else {
                 LyricReserveState.clear()
             }
+            // Before setContent, which starts the cadence and reads the card's alpha.
+            if (dozeDelegated && !wasVisible) resetLinkageView(sceneCard)
             val renderContent = eligibleSnapshot.renderContent()
             val renderProfile = layoutResult!!.profile
             if (!wasVisible || renderContent != lastRenderContent ||
@@ -581,7 +600,7 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
                 lastRenderContent = renderContent
                 lastRenderedProfile = renderProfile
             }
-            if (!wasVisible && !handoffActive) {
+            if (shouldAnimateLockscreenReveal(wasVisible, handoffActive, dozeDelegated)) {
                 animateFrom(
                     source = null,
                     fadeIn = false,
@@ -593,7 +612,39 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
                 HookLogger.i(TAG, "Fallback lockscreen reveal animation started")
             }
         }
+        updateDozeDrawLease(visible, wasVisible)
         if (visible) LinkageTransitionCoordinator.onSurfaceReady(LyricSurfaceKind.LOCKSCREEN)
+    }
+
+    override fun onDozeDelegationChanged(active: Boolean) {
+        if (dozeDelegated == active) return
+        dozeDelegated = active
+        HookLogger.i(TAG, "Full-screen AOD delegation active=$active")
+        if (active) {
+            // A reveal still running at the dim edge would stall below full alpha.
+            resetLinkageView(sceneCard)
+        } else {
+            dozeDrawLease.setRenewalActive(active = false, settle = false)
+            dozeDrawLease.release(clearReference = false)
+        }
+        lyricCanvas?.setFirstFrameEvidenceKey(FULL_SCREEN_AOD_FIRST_FRAME.takeIf { active })
+        lyricCanvas?.restartCadence()
+        refreshCurrent()
+    }
+
+    private fun updateDozeDrawLease(visible: Boolean, wasVisible: Boolean) {
+        val snapshot = latestSnapshot
+        dozeDrawLease.setRenewalActive(
+            active = shouldHoldDozeDrawLease(
+                dozeDelegated = dozeDelegated,
+                visible = visible,
+                keepAlive = snapshot?.keepAlive == true,
+                playbackActive = snapshot?.playbackActive == true
+            ),
+            settle = dozeDelegated
+        )
+        // A cleared frame also has to reach the panel, or the last lyric stays lit on it.
+        if (dozeDelegated && wasVisible && !visible) hostRef.get()?.let(dozeDrawLease::pulseSettle)
     }
 
     private fun layoutCanvas(
@@ -1144,7 +1195,8 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
                 }
                 lyricCanvas = AodLyricCanvasView(
                     context,
-                    surfaceKind = LyricSurfaceKind.LOCKSCREEN
+                    surfaceKind = LyricSurfaceKind.LOCKSCREEN,
+                    cadenceDriver = DozeSwitchingCadence(isDozing = { dozeDelegated })
                 ).also { canvas ->
                     canvas.visibility = View.GONE
                     canvas.isClickable = false
@@ -1193,18 +1245,18 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
     }
 
     private fun setNotificationMotionView(view: ViewGroup?) {
-        notificationMotionView.get()?.viewTreeObserver?.takeIf { it.isAlive }
-            ?.removeOnPreDrawListener(notificationPreDrawListener)
+        notificationPreDrawRegistration.unregisterFrom(notificationMotionView.get())
         notificationMotionView = WeakReference(view)
         notificationMotionTracker.clear()
-        view?.viewTreeObserver?.takeIf { it.isAlive }
-            ?.addOnPreDrawListener(notificationPreDrawListener)
+        notificationPreDrawRegistration.register(view?.viewTreeObserver)
     }
 
     private fun shouldSampleNotificationMotion(): Boolean {
         val snapshot = latestSnapshot ?: return false
         val notification = notificationMotionView.get() ?: return false
-        return isSceneActive() && canRenderLockscreen(snapshot) &&
+        // The sampler reflects on every child for every lyric frame. A dozing stack barely moves, and
+        // the keepalive heartbeat re-reads its geometry anyway.
+        return !dozeDelegated && isSceneActive() && canRenderLockscreen(snapshot) &&
             (notification.childCount > 0 || lastNotificationBounds != null) &&
             notification.isAttachedToWindow && notification.windowVisibility == View.VISIBLE
     }
@@ -1271,6 +1323,7 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
     }
 
     private fun hideSurface() {
+        updateDozeDrawLease(visible = false, wasVisible = surface?.visibility == View.VISIBLE)
         LyricReserveState.clear()
         cardBackgroundView?.hideBlur()
         surface?.keepScreenOn = false
@@ -1327,6 +1380,8 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
         lastCardBackgroundStyle = null
         sceneRole = LinkageSceneRole.INACTIVE
         handoffActive = false
+        dozeDelegated = false
+        dozeDrawLease.detach()
         transitionFailedHidden = false
         settledRectTracker.clear()
         reverseExpectedRect = null
@@ -1421,6 +1476,8 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
     private fun lockscreenProfile() =
         customization?.profiles?.get(SceneCompiler.SURFACE_LOCKSCREEN)
 
+    private fun aodProfile() = customization?.profiles?.get(SceneCompiler.SURFACE_AOD)
+
     private fun currentLockscreenProfile(): CompiledSurfaceProfile =
         lockscreenProfile() ?: DEFAULT_LOCKSCREEN_PROFILE
 
@@ -1432,9 +1489,11 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
     ): Boolean =
         isSceneActive() && shouldRenderLockscreenSnapshot(
             if (allowExpired) snapshot.copy(updatedAtElapsedMs = SystemClock.elapsedRealtime()) else snapshot,
-            profileEnabled = lockscreenProfile()?.enabled != false,
+            profileEnabled = (if (dozeDelegated) aodProfile() else lockscreenProfile())
+                ?.enabled != false,
             transitionFailed = transitionFailedHidden,
-            nowElapsedMs = SystemClock.elapsedRealtime()
+            nowElapsedMs = SystemClock.elapsedRealtime(),
+            dozeDelegated = dozeDelegated
         )
 
     private fun hasStockMediaPlayer(controller: Any?): Boolean {

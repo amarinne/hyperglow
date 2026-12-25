@@ -1,5 +1,8 @@
 package com.eza.hyperglow.root.xiaomi.transition
 
+import com.eza.hyperglow.root.capability.HookInstallOutcome
+import com.eza.hyperglow.root.capability.HookInstallTarget
+import com.eza.hyperglow.root.platform.HostCapabilityRegistry
 import com.eza.hyperglow.root.platform.HookLogger
 import com.eza.hyperglow.root.platform.HookRegistry
 import com.eza.hyperglow.root.symbols.SymbolRequest
@@ -19,14 +22,25 @@ internal object AodDisplayStateHook {
     private var installed = false
 
     fun install(module: XposedModule, classLoader: ClassLoader) {
+        if (SymbolResolver.resolveClass(classLoader, FEATURE_ID, DOZE_SERVICE_CLASS) == null) return
         val method = SymbolResolver.resolveMethod(
             classLoader,
             FEATURE_ID,
             SymbolRequest.method(DOZE_SERVICE_CLASS, "setDozeScreenState", "int")
-        ) ?: return
+        ) ?: run {
+            HostCapabilityRegistry.recordHookInstall(
+                HookInstallTarget.AOD_DISPLAY_STATE,
+                HookInstallOutcome.FAILED
+            )
+            return
+        }
         if (!hookedClassLoaders.add(classLoader)) return
         HookRegistry.hook(module, FEATURE_ID, method, DisplayStateHooker)
         installed = true
+        HostCapabilityRegistry.recordHookInstall(
+            HookInstallTarget.AOD_DISPLAY_STATE,
+            HookInstallOutcome.INSTALLED
+        )
         HookLogger.i(TAG, "AOD doze-state ownership hook installed")
     }
 

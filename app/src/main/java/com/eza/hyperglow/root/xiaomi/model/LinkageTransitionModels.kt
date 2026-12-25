@@ -1,6 +1,7 @@
 package com.eza.hyperglow.root.xiaomi.model
 
 import com.eza.hyperglow.root.projection.LyricSnapshot
+import com.eza.hyperglow.root.render.EFFECTIVE_ALPHA_THRESHOLD
 import com.eza.hyperglow.root.surface.LyricSurfaceKind
 
 internal fun isDimmedAodDisplayState(state: Int): Boolean = state == 3 || state == 4
@@ -15,6 +16,27 @@ internal fun shouldAwaitAodDimOwnership(
     displayState: Int
 ): Boolean = targetKind == LyricSurfaceKind.AOD && linkageMode &&
     !isDimmedAodDisplayState(displayState)
+
+/**
+ * Whether anything drawn in the `AODView` overlay can reach the panel.
+ *
+ * In Xiaomi's full-screen AOD the dimmed keyguard is the AOD: `DozeHost.prepareAodViewAndShow`
+ * sets the `AODView` alpha to 0 and removes its stock container, and `checkFullAodVisibility`
+ * raises the alpha again only to cover the panel in black. A detached container therefore means
+ * "not presentable" whatever the alpha says, and alpha 0 means it even while the container is still
+ * attached, which is how a scheduled AOD enters the mode. Read from structure because the mode is
+ * per wallpaper, per setting and per session, not per device.
+ */
+internal fun isAodRootPresentable(
+    rootAlpha: Float,
+    stockContainerAttached: Boolean
+): Boolean = stockContainerAttached && rootAlpha > EFFECTIVE_ALPHA_THRESHOLD
+
+/** The keyguard surface stands in for AOD only while the panel is actually dozing. */
+internal fun shouldDelegateDozeToLockscreen(
+    aodYielded: Boolean,
+    displayState: Int
+): Boolean = aodYielded && isDimmedAodDisplayState(displayState)
 
 internal enum class LinkageTransitionState {
     DETACHED,
@@ -158,6 +180,17 @@ internal class LinkageStateMachine {
                 if (kind == LyricSurfaceKind.LOCKSCREEN) stableState() else state
             else -> stableState()
         }
+        syncStableAuthority()
+        return state
+    }
+
+    /**
+     * The AOD surface exists but cannot present, so it never owns the scene. Unlike [detach], a
+     * handoff already running toward it returns to the lockscreen instead of ending unowned.
+     */
+    fun yieldAod(): LinkageTransitionState {
+        aodAttached = false
+        state = stableState()
         syncStableAuthority()
         return state
     }

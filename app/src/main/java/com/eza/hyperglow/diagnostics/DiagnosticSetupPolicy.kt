@@ -1,5 +1,8 @@
 package com.eza.hyperglow.diagnostics
 
+import com.eza.hyperglow.root.capability.FULL_SCREEN_AOD_YIELDED
+import com.eza.hyperglow.root.capability.HookInstallOutcome
+
 internal data class HyperGlowSetupInput(
     val rootAccessStatus: String,
     val capabilityReportPresent: Boolean,
@@ -10,7 +13,11 @@ internal data class HyperGlowSetupInput(
     val xiaomiAodPackagePresent: Boolean,
     val spicyExPackagePresent: Boolean,
     val spotifyPackagePresent: Boolean,
-    val spicySetup: SpicySetupEvidence = SpicySetupEvidence()
+    val spicySetup: SpicySetupEvidence = SpicySetupEvidence(),
+    val hookInstallOutcomes: Map<String, String> = emptyMap(),
+    val aodConfigured: Boolean = false,
+    val lockscreenConfigured: Boolean = false,
+    val presentationStatus: DiagnosticPresentationStatus = DiagnosticPresentationStatus()
 )
 
 /**
@@ -67,6 +74,30 @@ internal fun resolveHyperGlowSetupChecks(input: HyperGlowSetupInput): HyperGlowS
         failures += "spotify_package"
         hardFailure = true
     }
+    if (input.capabilityReportPresent &&
+        input.hookInstallOutcomes.values.any { it == HookInstallOutcome.FAILED.wireValue }
+    ) {
+        failures += "hook_install_failed"
+    }
+    if (input.capabilityReportPresent && input.systemUiCallbackPresent) {
+        val markers = input.presentationStatus.evidenceMarkers
+        // Full-screen AOD hands the lyrics to the lockscreen surface; it only blocks without one.
+        val aodMarkers = if (input.presentationStatus.lockscreenSurfaceAttached) {
+            markers - FULL_SCREEN_AOD_YIELDED
+        } else {
+            markers
+        }
+        if (input.aodConfigured && hasAodPresentationBlockMarker(aodMarkers) &&
+            !input.presentationStatus.aodFirstFrameRendered
+        ) {
+            failures += "aod_presentation_blocked"
+        }
+        if (input.lockscreenConfigured && hasLockscreenPresentationBlockMarker(markers) &&
+            !input.presentationStatus.lockscreenFirstFrameRendered
+        ) {
+            failures += "lockscreen_presentation_blocked"
+        }
+    }
     if (!input.spotifyProducerBridgePresent) failures += "spotify_bridge"
     // Configuration can differ from an already running or LSPatch-patched Spotify process.
     // Only diagnose these prerequisites when no live producer state establishes working playback.
@@ -102,4 +133,17 @@ internal fun resolveHyperGlowSetupChecks(input: HyperGlowSetupInput): HyperGlowS
             input.xiaomiAodPackagePresent && input.spicyExPackagePresent &&
             input.spotifyPackagePresent
     )
+}
+
+private fun hasAodPresentationBlockMarker(markers: List<String>): Boolean = markers.any { marker ->
+    marker.startsWith("aod_surface_disabled_") ||
+        marker == "aod_surface_attach_failed" ||
+        marker == "samsung_aod_plugin_declined_start" ||
+        marker == "samsung_aod_panel_view_missing" ||
+        marker == "samsung_aod_container_missing" ||
+        marker == "samsung_aod_attach_failed"
+}
+
+private fun hasLockscreenPresentationBlockMarker(markers: List<String>): Boolean = markers.any {
+    it.startsWith("lockscreen_surface_disabled_")
 }

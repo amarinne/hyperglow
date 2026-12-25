@@ -3,6 +3,9 @@ package com.eza.hyperglow.root.xiaomi.transition
 import android.graphics.Rect
 import android.view.View
 import android.view.ViewGroup
+import com.eza.hyperglow.root.capability.HookInstallOutcome
+import com.eza.hyperglow.root.capability.HookInstallTarget
+import com.eza.hyperglow.root.platform.HostCapabilityRegistry
 import com.eza.hyperglow.root.platform.HookLogger
 import com.eza.hyperglow.root.platform.HookRegistry
 import com.eza.hyperglow.root.platform.hierarchyField
@@ -24,14 +27,14 @@ internal object SystemUiClockMorphHook {
     private val rootLocation = IntArray(2)
 
     fun install(module: XposedModule, classLoader: ClassLoader) {
+        val helperClass = SymbolResolver.resolveClass(
+            classLoader, FEATURE_ID, ANIMATION_HELPER_CLASS
+        ) ?: return
         val method = SymbolResolver.resolveMethodInOrder(
             classLoader,
             FEATURE_ID,
             DO_ANIMATION_TO_AOD_CANDIDATES
         ) ?: return missingSeam(classLoader, "$ANIMATION_HELPER_CLASS#doAnimationToAod")
-        val helperClass = SymbolResolver.resolveClass(
-            classLoader, FEATURE_ID, ANIMATION_HELPER_CLASS
-        ) ?: return missingSeam(classLoader, ANIMATION_HELPER_CLASS)
         val clockAnimationField = hierarchyField(helperClass, "mClockAnima")
             ?: return missingSeam(classLoader, "$ANIMATION_HELPER_CLASS#mClockAnima")
         val clockViewField = hierarchyField(helperClass, "mClockView")
@@ -47,6 +50,10 @@ internal object SystemUiClockMorphHook {
             method,
             AnimationHooker(clockAnimationField, clockViewField, allContainerField)
         )
+        HostCapabilityRegistry.recordHookInstall(
+            HookInstallTarget.CLOCK_MORPH,
+            HookInstallOutcome.INSTALLED
+        )
         HookLogger.i(
             TAG,
             "SystemUI clock morph geometry hook installed shape=${method.parameterCount}args " +
@@ -60,6 +67,10 @@ internal object SystemUiClockMorphHook {
      * once per process, so a field log says which shape changed.
      */
     private fun missingSeam(classLoader: ClassLoader, seam: String) {
+        HostCapabilityRegistry.recordHookInstall(
+            HookInstallTarget.CLOCK_MORPH,
+            HookInstallOutcome.FAILED
+        )
         val tag = loaderTag(classLoader)
         if (!loggedMissingSeams.add("$seam@$tag")) return
         HookLogger.w(TAG, "SystemUI clock morph seam unresolved $seam loader=$tag")

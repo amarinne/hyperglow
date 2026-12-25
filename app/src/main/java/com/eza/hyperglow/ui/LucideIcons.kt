@@ -58,8 +58,7 @@ internal object LucideIcons {
     val BadgeCheck: ImageVector by lazy {
         materialize("BadgeCheck") {
             lucideStroked(
-                addPathNodes("M3.85 8.62a4 4 0 0 1 4.78-4.77 4 4 0 0 1 6.74 0 4 4 0 0 1 4.78 4.78 4 4 0 0 1 0 6.74 4 4 0 0 1-4.77 4.78" +
-                "4 4 0 0 1-6.75 0 4 4 0 0 1-4.78-4.77 4 4 0 0 1 0-6.76Z")
+                addPathNodes("M3.85 8.62a4 4 0 0 1 4.78-4.77 4 4 0 0 1 6.74 0 4 4 0 0 1 4.78 4.78 4 4 0 0 1 0 6.74 4 4 0 0 1-4.77 4.78 4 4 0 0 1-6.75 0 4 4 0 0 1-4.78-4.77 4 4 0 0 1 0-6.76Z")
             )
             lucideStroked(
                 addPathNodes("m9 12 2 2 4-4")
@@ -105,8 +104,7 @@ internal object LucideIcons {
     val Activity: ImageVector by lazy {
         materialize("Activity") {
             lucideStroked(
-                addPathNodes("M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2" +
-                "2 0 0 1 4.49 12H2")
+                addPathNodes("M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2")
             )
         }
     }
@@ -173,8 +171,7 @@ internal object LucideIcons {
     val FileDown: ImageVector by lazy {
         materialize("FileDown") {
             lucideStroked(
-                addPathNodes("M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0" +
-                "1-2 2z")
+                addPathNodes("M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 01-2 2z")
             )
             lucideStroked(
                 addPathNodes("M14 2v5a1 1 0 0 0 1 1h5")
@@ -190,8 +187,7 @@ internal object LucideIcons {
     val FileUp: ImageVector by lazy {
         materialize("FileUp") {
             lucideStroked(
-                addPathNodes("M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0" +
-                "1-2 2z")
+                addPathNodes("M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 01-2 2z")
             )
             lucideStroked(
                 addPathNodes("M14 2v5a1 1 0 0 0 1 1h5")
@@ -246,8 +242,7 @@ internal object LucideIcons {
     val Palette: ImageVector by lazy {
         materialize("Palette") {
             lucideStroked(
-                addPathNodes("M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0" +
-                "1-1.4 2.8z")
+                addPathNodes("M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 01-1.4 2.8z")
             )
             lucideFilledAndStroked(
                 addPathNodes("M13 6.5a0.5 0.5 0 1 0 1 0a0.5 0.5 0 1 0 -1 0Z")
@@ -403,8 +398,7 @@ internal object LucideIcons {
     val Layers: ImageVector by lazy {
         materialize("Layers") {
             lucideStroked(
-                addPathNodes("M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0" +
-                "0-1.83z")
+                addPathNodes("M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 00-1.83z")
             )
             lucideStroked(
                 addPathNodes("M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12")
@@ -551,8 +545,7 @@ internal object LucideIcons {
     val WandSparkles: ImageVector by lazy {
         materialize("WandSparkles") {
             lucideStroked(
-                addPathNodes("m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0" +
-                "1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72")
+                addPathNodes("m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 01.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72")
             )
             lucideStroked(
                 addPathNodes("m14 7 3 3")
@@ -580,9 +573,7 @@ internal object LucideIcons {
     val Sparkle: ImageVector by lazy {
         materialize("Sparkle") {
             lucideStroked(
-                addPathNodes("M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558" +
-                "1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0" +
-                "0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z")
+                addPathNodes("M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 00-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z")
             )
         }
     }

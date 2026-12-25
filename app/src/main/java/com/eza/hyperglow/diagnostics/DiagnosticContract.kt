@@ -1,8 +1,12 @@
 package com.eza.hyperglow.diagnostics
 
+import com.eza.hyperglow.BuildConfig
+import com.eza.hyperglow.root.capability.HookInstallOutcome
+import com.eza.hyperglow.root.capability.HookInstallTarget
 import com.eza.hyperglow.root.capability.XiaomiCapability
 import com.eza.hyperglow.root.capability.XiaomiProfileState
 import com.eza.hyperglow.root.capability.XiaomiSymbolProbe
+import com.eza.hyperglow.root.capability.isValidPresentationMarker
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -119,6 +123,44 @@ internal enum class HyperGlowReportCategory(
     }
 }
 
+/**
+ * Settings a report carries. The factory fills these and the validator accepts these, so neither can
+ * know a key the other does not. The intake server keeps its own list and drops a key it does not
+ * know, so add the key there before releasing a build that sends it.
+ */
+internal enum class DiagnosticRuntimeSetting(val wireKey: String) {
+    AOD_CONFIGURED("aodConfigured"),
+    LOCKSCREEN_CONFIGURED("lockscreenConfigured"),
+    KEEP_AOD_ACTIVE("keepAodActive"),
+    KEEP_AOD_ACTIVE_WITHOUT_TIMED_LYRICS("keepAodActiveWithoutTimedLyrics"),
+    KEEP_AOD_ACTIVE_DURATION_MS("keepAodActiveDurationMs"),
+    NO_LYRICS_BEHAVIOR("noLyricsBehavior"),
+    LOCKSCREEN_KEEP_AWAKE("lockscreenKeepAwake"),
+    RAISE_TO_AOD("raiseToAod"),
+    POSITION_FOLLOWING("positionFollowing"),
+    BURN_IN_PATTERN("burnInPattern"),
+    DIAGNOSTIC_LOGGING("diagnosticLogging"),
+    DIAGNOSTIC_LOGGING_DURING_CAPTURE("diagnosticLoggingDuringCapture")
+}
+
+/** Report key to installed package. */
+internal val DIAGNOSTIC_PACKAGES = linkedMapOf(
+    "hyperglow" to BuildConfig.APPLICATION_ID,
+    "systemui" to "com.android.systemui",
+    "xiaomi_aod" to "com.miui.aod",
+    "spicy_ex" to "com.eza.spicyex",
+    "spotify" to "com.spotify.music"
+)
+
+internal val DIAGNOSTIC_XIAOMI_PROPERTIES = listOf(
+    "ro.mi.os.version.name",
+    "ro.mi.os.version.incremental",
+    "ro.miui.ui.version.name",
+    "ro.miui.ui.version.code",
+    "ro.product.mod_device",
+    "ro.miui.build.region"
+)
+
 @Serializable
 internal data class DiagnosticPackageVersion(
     val present: Boolean,
@@ -148,12 +190,23 @@ internal data class DiagnosticCommonMetadata(
 )
 
 @Serializable
+internal data class DiagnosticPresentationStatus(
+    val aodSurfaceAttached: Boolean = false,
+    val aodFirstFrameRendered: Boolean = false,
+    val lockscreenSurfaceAttached: Boolean = false,
+    val lockscreenFirstFrameRendered: Boolean = false,
+    val evidenceMarkers: List<String> = emptyList()
+)
+
+@Serializable
 internal data class HyperGlowProductMetadata(
     val capabilityReportProtocol: Int,
     val capabilityReportAgeMs: Long?,
     val profileState: String,
     val rawSymbolProbes: Map<String, Boolean>,
     val resolvedCapabilities: List<String>,
+    val hookInstallOutcomes: Map<String, String> = emptyMap(),
+    val presentationStatus: DiagnosticPresentationStatus = DiagnosticPresentationStatus(),
     val configuredSurfaces: Map<String, Boolean>,
     val systemUiCallbackPresent: Boolean,
     val spotifyProducerStatePresent: Boolean,
@@ -259,6 +312,8 @@ internal object DiagnosticReportCodec {
             report.commonMetadata.packageVersions.size > 8 ||
             report.productMetadata.rawSymbolProbes.size > 32 ||
             report.productMetadata.resolvedCapabilities.size > 32 ||
+            report.productMetadata.hookInstallOutcomes.size > 32 ||
+            report.productMetadata.presentationStatus.evidenceMarkers.size > 32 ||
             report.productMetadata.configuredSurfaces.size > 4 ||
             report.productMetadata.setupChecks.setupFailures.size > 12 ||
             report.capture.commandFailures.size > 8 ||
@@ -281,14 +336,21 @@ internal object DiagnosticReportCodec {
             !SETUP_FAILURE_KEYS.containsAll(report.productMetadata.setupChecks.setupFailures) ||
             report.capture.outcome !in CAPTURE_OUTCOMES ||
             report.capture.rootAccessStatus !in ROOT_ACCESS_STATES ||
-            !PACKAGE_KEYS.containsAll(report.commonMetadata.packageVersions.keys) ||
-            !XIAOMI_PROPERTY_KEYS.containsAll(report.commonMetadata.xiaomiOsProperties.keys) ||
+            !DIAGNOSTIC_PACKAGES.keys.containsAll(report.commonMetadata.packageVersions.keys) ||
+            !DIAGNOSTIC_XIAOMI_PROPERTIES.containsAll(report.commonMetadata.xiaomiOsProperties.keys) ||
             !CONFIGURED_SURFACE_KEYS.containsAll(report.productMetadata.configuredSurfaces.keys) ||
             !COMMAND_FAILURE_KEYS.containsAll(report.capture.commandFailures) ||
             !TRUNCATION_KEYS.containsAll(report.capture.truncationFlags.keys) ||
             !RUNTIME_SETTING_KEYS.containsAll(report.rawDiagnostics.runtimeSettings.keys) ||
             !RAW_PROBE_KEYS.containsAll(report.productMetadata.rawSymbolProbes.keys) ||
             !CAPABILITY_KEYS.containsAll(report.productMetadata.resolvedCapabilities) ||
+            !HOOK_INSTALL_TARGET_KEYS.containsAll(report.productMetadata.hookInstallOutcomes.keys) ||
+            !HOOK_INSTALL_OUTCOME_VALUES.containsAll(
+                report.productMetadata.hookInstallOutcomes.values
+            ) ||
+            report.productMetadata.presentationStatus.evidenceMarkers.any {
+                !isValidPresentationMarker(it)
+            } ||
             report.productMetadata.capabilityReportProtocol !in 0..2 ||
             report.productMetadata.capabilityReportAgeMs?.let { it < 0L } == true ||
             report.productMetadata.spotifyProducerStateAgeMs?.let { it < 0L } == true ||
@@ -382,28 +444,16 @@ internal object DiagnosticReportCodec {
         "spotify_bridge",
         "spicy_ex_module_disabled",
         "spicy_ex_spotify_scope_missing",
-        "spicy_ex_publishing_disabled"
+        "spicy_ex_publishing_disabled",
+        "hook_install_failed",
+        "aod_presentation_blocked",
+        "lockscreen_presentation_blocked"
     )
     private val CAPTURE_OUTCOMES = setOf(
         "not_requested",
         "captured",
         "partial_capture",
         "metadata_only_root_denied"
-    )
-    private val PACKAGE_KEYS = setOf(
-        "hyperglow",
-        "systemui",
-        "xiaomi_aod",
-        "spicy_ex",
-        "spotify"
-    )
-    private val XIAOMI_PROPERTY_KEYS = setOf(
-        "ro.mi.os.version.name",
-        "ro.mi.os.version.incremental",
-        "ro.miui.ui.version.name",
-        "ro.miui.ui.version.code",
-        "ro.product.mod_device",
-        "ro.miui.build.region"
     )
     private val CONFIGURED_SURFACE_KEYS = setOf("aod", "lockscreen")
     private val COMMAND_FAILURE_KEYS = setOf(
@@ -420,21 +470,15 @@ internal object DiagnosticReportCodec {
         "crashExcerpt",
         "lsposedModuleLines"
     )
-    private val RUNTIME_SETTING_KEYS = setOf(
-        "aodConfigured",
-        "lockscreenConfigured",
-        "keepAodActive",
-        "keepAodActiveWithoutTimedLyrics",
-        "keepAodActiveDurationMs",
-        "lockscreenKeepAwake",
-        "raiseToAod",
-        "positionFollowing",
-        "burnInPattern",
-        "diagnosticLogging",
-        "diagnosticLoggingDuringCapture"
-    )
+    private val RUNTIME_SETTING_KEYS = DiagnosticRuntimeSetting.entries.mapTo(hashSetOf()) {
+        it.wireKey
+    }
     private val RAW_PROBE_KEYS = XiaomiSymbolProbe.entries.mapTo(hashSetOf()) { it.name }
     private val CAPABILITY_KEYS = XiaomiCapability.entries.mapTo(hashSetOf()) { it.name }
+    private val HOOK_INSTALL_TARGET_KEYS = HookInstallTarget.entries.mapTo(hashSetOf()) { it.wireKey }
+    private val HOOK_INSTALL_OUTCOME_VALUES = HookInstallOutcome.entries.mapTo(hashSetOf()) {
+        it.wireValue
+    }
 }
 
 internal data class DiagnosticJsonPreview(
@@ -617,6 +661,24 @@ internal fun buildHyperGlowGitHubIssue(report: DiagnosticReportEnvelope): Diagno
                 .append(markdownText(compatibility.profileState.replace('_', ' ')))
                 .append(" (").append(compatibility.resolvedCapabilities.size)
                 .append(" capabilities)\n")
+            val failedHooks = compatibility.hookInstallOutcomes
+                .filterValues { it == HookInstallOutcome.FAILED.wireValue }
+                .keys
+                .sorted()
+            if (failedHooks.isNotEmpty()) {
+                append("- **Failed hooks:** `")
+                    .append(failedHooks.joinToString(", "))
+                    .append("`\n")
+            }
+            val presentation = compatibility.presentationStatus
+            if (presentation.evidenceMarkers.isNotEmpty()) {
+                append("- **Presentation:** AOD attached=")
+                    .append(presentation.aodSurfaceAttached)
+                    .append(" frame=").append(presentation.aodFirstFrameRendered)
+                    .append(", Lockscreen attached=").append(presentation.lockscreenSurfaceAttached)
+                    .append(" frame=").append(presentation.lockscreenFirstFrameRendered)
+                    .append('\n')
+            }
             append("- **System UI / AOD:** `").append(markdownText(systemUi))
                 .append("` / `").append(markdownText(aod)).append("`\n")
             append("- **Spicy EX / Spotify:** `").append(markdownText(spicyEx))

@@ -1,5 +1,6 @@
 package com.eza.hyperglow.root.xiaomi.model
 
+import com.eza.hyperglow.root.aod.AodDrawWakePulseResult
 import com.eza.hyperglow.root.render.PacedVsyncCadence
 import com.eza.hyperglow.root.surface.LyricSurfaceKind
 import org.junit.Assert.assertEquals
@@ -159,5 +160,40 @@ class XiaomiAodFallbackPolicyTest {
         assertFalse(shouldSuppressXiaomiContainer(-1))
         assertTrue(shouldSuppressXiaomiContainer(1))
         assertTrue(shouldSuppressXiaomiContainer(3))
+    }
+
+    @Test
+    fun hostDrawWakeLockReportsEveryUnusableShapeSoTheCallerTakesItsOwnLock() {
+        val working = WorkingWakeLock()
+        assertEquals(AodDrawWakePulseResult.SUCCESS, pulseHostDrawWakeLock(working, 5_500L).result)
+        assertEquals(5_500L, working.maximum)
+        assertEquals("HyperGlowUpdate", working.acquiredBy)
+
+        assertEquals(
+            AodDrawWakePulseResult.MISSING_METHOD,
+            pulseHostDrawWakeLock(RenamedWakeLock(), 5_500L).result
+        )
+        val failed = pulseHostDrawWakeLock(ThrowingWakeLock(), 5_500L)
+        assertEquals(AodDrawWakePulseResult.INVOCATION_FAILED, failed.result)
+        assertTrue(failed.error != null)
+    }
+
+    @Suppress("unused")
+    private class WorkingWakeLock {
+        var maximum = 0L
+        var acquiredBy = ""
+        fun setMaxAcquireTime(value: Long) { maximum = value }
+        fun acquire(reason: String) { acquiredBy = reason }
+    }
+
+    @Suppress("unused", "UNUSED_PARAMETER")
+    private class RenamedWakeLock {
+        fun acquire(reason: String) = Unit
+    }
+
+    @Suppress("unused", "UNUSED_PARAMETER")
+    private class ThrowingWakeLock {
+        fun setMaxAcquireTime(value: Long): Unit = throw SecurityException("denied")
+        fun acquire(reason: String) = Unit
     }
 }

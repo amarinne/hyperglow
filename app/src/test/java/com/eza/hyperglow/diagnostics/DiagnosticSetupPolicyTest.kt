@@ -143,6 +143,47 @@ class DiagnosticSetupPolicyTest {
         assertEquals(listOf("spicy_ex_package", "spotify_bridge"), result.setupFailures)
     }
 
+    @Test
+    fun failedHookInstallsAndBlockedPresentationPreventReadyStatus() {
+        val hookFailed = resolveHyperGlowSetupChecks(
+            completeInput().copy(
+                hookInstallOutcomes = mapOf(
+                    "aod_surface" to "installed",
+                    "aod_brightness" to "failed",
+                    "aod_position" to "failed"
+                )
+            )
+        )
+        assertEquals("warning", hookFailed.setupState)
+        assertTrue("hook_install_failed" in hookFailed.setupFailures)
+
+        val blockedAod = resolveHyperGlowSetupChecks(
+            completeInput().copy(
+                aodConfigured = true,
+                presentationStatus = DiagnosticPresentationStatus(
+                    aodSurfaceAttached = false,
+                    aodFirstFrameRendered = false,
+                    evidenceMarkers = listOf("aod_surface_disabled_container")
+                )
+            )
+        )
+        assertEquals("warning", blockedAod.setupState)
+        assertTrue("aod_presentation_blocked" in blockedAod.setupFailures)
+
+        val renderedAod = resolveHyperGlowSetupChecks(
+            completeInput().copy(
+                aodConfigured = true,
+                presentationStatus = DiagnosticPresentationStatus(
+                    aodSurfaceAttached = true,
+                    aodFirstFrameRendered = true,
+                    evidenceMarkers = listOf("aod_surface_attached", "lyrics_first_frame_aod")
+                )
+            )
+        )
+        assertEquals("ready", renderedAod.setupState)
+        assertTrue(renderedAod.setupFailures.isEmpty())
+    }
+
     private fun completeInput() = HyperGlowSetupInput(
         rootAccessStatus = "granted",
         capabilityReportPresent = true,
@@ -154,4 +195,25 @@ class DiagnosticSetupPolicyTest {
         spicyExPackagePresent = true,
         spotifyPackagePresent = true
     )
+
+    @Test
+    fun fullScreenAodIsNotBlockedWhileTheLockscreenSurfaceCarriesTheLyrics() {
+        val yielded = DiagnosticPresentationStatus(
+            aodSurfaceAttached = true,
+            lockscreenSurfaceAttached = true,
+            evidenceMarkers = listOf("aod_surface_attached", "aod_surface_disabled_full_screen")
+        )
+        val carried = resolveHyperGlowSetupChecks(
+            completeInput().copy(aodConfigured = true, presentationStatus = yielded)
+        )
+        assertFalse("aod_presentation_blocked" in carried.setupFailures)
+
+        val nobody = resolveHyperGlowSetupChecks(
+            completeInput().copy(
+                aodConfigured = true,
+                presentationStatus = yielded.copy(lockscreenSurfaceAttached = false)
+            )
+        )
+        assertTrue("aod_presentation_blocked" in nobody.setupFailures)
+    }
 }

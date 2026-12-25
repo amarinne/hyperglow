@@ -383,4 +383,142 @@ class AodLifetimePolicyTest {
         assertTrue(shouldAnimateAodPosition(true, overridden = false, placementChanged = false))
         assertFalse(shouldAnimateAodPosition(false, overridden = true, placementChanged = true))
     }
+
+    @Test
+    fun sameSongResumeAfterPauseTurnsAodOffWakesWithBoundedCooldown() {
+        // First resume of the same song after a pause turned AOD off wakes immediately.
+        assertTrue(
+            shouldWakeOnSameSongResume(
+                allowed = true,
+                previousSignal = 42L,
+                incomingSignal = 42L,
+                pausedBeforeResume = true,
+                aodOff = true,
+                lastResumeWakeElapsedMs = Long.MIN_VALUE,
+                nowElapsedMs = 10_000L
+            )
+        )
+
+        // Rapid pocket/double-tap pause-resume inside the cooldown window is suppressed.
+        assertFalse(
+            shouldWakeOnSameSongResume(
+                allowed = true,
+                previousSignal = 42L,
+                incomingSignal = 42L,
+                pausedBeforeResume = true,
+                aodOff = true,
+                lastResumeWakeElapsedMs = 10_000L,
+                nowElapsedMs = 10_000L + SAME_SONG_RESUME_WAKE_COOLDOWN_MS - 1L
+            )
+        )
+
+        // Once the bounded cooldown elapses, another same-song resume after AOD turned off wakes.
+        assertTrue(
+            shouldWakeOnSameSongResume(
+                allowed = true,
+                previousSignal = 42L,
+                incomingSignal = 42L,
+                pausedBeforeResume = true,
+                aodOff = true,
+                lastResumeWakeElapsedMs = 10_000L,
+                nowElapsedMs = 10_000L + SAME_SONG_RESUME_WAKE_COOLDOWN_MS
+            )
+        )
+
+        // If AOD stayed on, or no pause preceded resume, or the signal is new/zero/disallowed,
+        // same-song resume wake stays off.
+        assertFalse(
+            shouldWakeOnSameSongResume(
+                allowed = true,
+                previousSignal = 42L,
+                incomingSignal = 42L,
+                pausedBeforeResume = true,
+                aodOff = false,
+                lastResumeWakeElapsedMs = Long.MIN_VALUE,
+                nowElapsedMs = 10_000L
+            )
+        )
+        assertFalse(
+            shouldWakeOnSameSongResume(
+                allowed = true,
+                previousSignal = 42L,
+                incomingSignal = 42L,
+                pausedBeforeResume = false,
+                aodOff = true,
+                lastResumeWakeElapsedMs = Long.MIN_VALUE,
+                nowElapsedMs = 10_000L
+            )
+        )
+        assertFalse(
+            shouldWakeOnSameSongResume(
+                allowed = true,
+                previousSignal = 42L,
+                incomingSignal = 99L,
+                pausedBeforeResume = true,
+                aodOff = true,
+                lastResumeWakeElapsedMs = Long.MIN_VALUE,
+                nowElapsedMs = 10_000L
+            )
+        )
+        assertFalse(
+            shouldWakeOnSameSongResume(
+                allowed = true,
+                previousSignal = 0L,
+                incomingSignal = 0L,
+                pausedBeforeResume = true,
+                aodOff = true,
+                lastResumeWakeElapsedMs = Long.MIN_VALUE,
+                nowElapsedMs = 10_000L
+            )
+        )
+        assertFalse(
+            shouldWakeOnSameSongResume(
+                allowed = false,
+                previousSignal = 42L,
+                incomingSignal = 42L,
+                pausedBeforeResume = true,
+                aodOff = true,
+                lastResumeWakeElapsedMs = Long.MIN_VALUE,
+                nowElapsedMs = 10_000L
+            )
+        )
+    }
+
+    /**
+     * Pause, resume, pause, resume within the cooldown on a detached AOD. The refused second resume
+     * used to be granted 1.5 s later by the first keepalive heartbeat.
+     */
+    @Test
+    fun refusedResumeStaysRefusedOnTheRetryAndRecoveryPaths() {
+        val signal = 42L
+        fun resume(lastResume: Long, now: Long) = shouldWakeOnSameSongResume(
+            allowed = true,
+            previousSignal = signal,
+            incomingSignal = signal,
+            pausedBeforeResume = true,
+            aodOff = true,
+            lastResumeWakeElapsedMs = lastResume,
+            nowElapsedMs = now
+        )
+        assertTrue(resume(Long.MIN_VALUE, 20_000L))
+        assertFalse(resume(20_000L, 35_000L))
+
+        // Before: the retry identity was untouched, so the heartbeat dispatched. After: consumed.
+        assertTrue(shouldRetryDetachedAodWake(false, true, signal, Long.MIN_VALUE))
+        assertFalse(shouldRetryDetachedAodWake(false, true, signal, lastRetriedSignal = signal))
+
+        assertTrue(isSameSongResumeCooldownActive(20_000L, 35_000L))
+        assertFalse(isSameSongResumeCooldownActive(20_000L, 50_000L))
+        assertFalse(isSameSongResumeCooldownActive(Long.MIN_VALUE, 0L))
+        assertTrue(settlesSameSongResume(true, aodOff = true, cooldownActive = true))
+        assertTrue(settlesSameSongResume(true, aodOff = false, cooldownActive = true))
+    }
+
+    /** The hide after a confirmed pause starts 500 ms later, so the resume can still see a lit AOD. */
+    @Test
+    fun resumeThatBeatsTheHideKeepsItsRecoveryPaths() {
+        assertFalse(settlesSameSongResume(true, aodOff = false, cooldownActive = false))
+        assertTrue(settlesSameSongResume(true, aodOff = true, cooldownActive = false))
+        assertFalse(settlesSameSongResume(false, aodOff = true, cooldownActive = true))
+    }
 }

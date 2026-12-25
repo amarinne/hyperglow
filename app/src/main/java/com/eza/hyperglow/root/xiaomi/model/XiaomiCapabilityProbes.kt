@@ -121,16 +121,18 @@ internal object XiaomiCapabilityProbes : HostCapabilityProbeProvider {
 
     @Synchronized
     override fun observeDynamicLoader(classLoader: ClassLoader) {
-        if (!hasClass(classLoader, AOD_VIEW)) {
+        val aodHostClass = XiaomiAodHostResolver.resolve(classLoader)
+        if (aodHostClass == null) {
             scheduleOs4AodCensus(classLoader)
             return
         }
+        val aodHostName = aodHostClass.name
         aodSymbols = XiaomiSymbolSnapshot(
-            aodSurface = hasNoArgMethod(classLoader, AOD_VIEW, "onAttachedToWindow") &&
-                hasNoArgMethod(classLoader, AOD_VIEW, "onDetachedFromWindow"),
+            aodSurface = hasNoArgMethod(classLoader, aodHostName, "onAttachedToWindow") &&
+                hasNoArgMethod(classLoader, aodHostName, "onDetachedFromWindow"),
             aodHostContainer = hasField(
                 classLoader,
-                AOD_VIEW,
+                aodHostName,
                 "mTableModeContainer",
                 "android.view.View"
             ),
@@ -150,6 +152,18 @@ internal object XiaomiCapabilityProbes : HostCapabilityProbeProvider {
             ),
             aodLifetimeGuard = hasNoArgMethod(classLoader, AOD_LIFETIME_CONTROLLER, "smartHide") &&
                 hasNoArgMethod(classLoader, AOD_LIFETIME_CONTROLLER, "hideDoze"),
+            aodBrightness = hasMethod(
+                classLoader,
+                AOD_BRIGHTNESS_ADAPTER,
+                "setDozeScreenBrightness",
+                "int"
+            ) && hasMethod(
+                classLoader,
+                AOD_BRIGHTNESS_CONTROLLER,
+                "transitionTo",
+                AOD_DOZE_STATE,
+                AOD_DOZE_STATE
+            ),
             aodWakeBroker = hasField(
                 classLoader,
                 AOD_DOZE_TRIGGERS,
@@ -178,6 +192,7 @@ internal object XiaomiCapabilityProbes : HostCapabilityProbeProvider {
         aodPositionUpdates = aodSymbols.aodPositionUpdates,
         aodPositionTarget = aodSymbols.aodPositionTarget,
         aodLifetimeGuard = aodSymbols.aodLifetimeGuard,
+        aodBrightness = aodSymbols.aodBrightness,
         aodWakeBroker = aodSymbols.aodWakeBroker,
         lockscreenHost = defaultSymbols.lockscreenHost,
         lockscreenController = defaultSymbols.lockscreenController,
@@ -226,9 +241,12 @@ internal object XiaomiCapabilityProbes : HostCapabilityProbeProvider {
     private const val OS4_AOD_CENSUS_LIMIT = 40
     private const val OS4_AOD_CENSUS_MAX_LOADERS = 3
     private const val AOD_PACKAGE = "com.miui.aod"
-    private const val AOD_VIEW = "com.miui.aod.AODView"
     private const val AOD_POSITION_CONTROLLER = "com.miui.aod.AODUpdatePositionController"
     private const val AOD_LIFETIME_CONTROLLER = "com.miui.aod.doze.MiuiShowStyleController"
+    private const val AOD_BRIGHTNESS_ADAPTER = "com.miui.aod.doze.MiuiDozeBrightnessTimeoutAdapter"
+    private const val AOD_BRIGHTNESS_CONTROLLER =
+        "com.miui.aod.doze.MiuiDozeScreenBrightnessController"
+    private const val AOD_DOZE_STATE = "com.miui.aod.doze.DozeMachine\$State"
     private const val AOD_DOZE_TRIGGERS = "com.miui.aod.doze.DozeTriggers"
     private const val AOD_DOZE_HOST = "com.miui.aod.DozeHost"
     private const val AOD_SETTINGS = "com.miui.aod.widget.AODSettings"

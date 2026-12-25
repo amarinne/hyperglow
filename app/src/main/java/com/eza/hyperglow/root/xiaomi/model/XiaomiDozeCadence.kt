@@ -1,9 +1,11 @@
 package com.eza.hyperglow.root.xiaomi.model
 
 import android.view.View
+import com.eza.hyperglow.root.aod.AodDrawWakePulseResult
 import com.eza.hyperglow.root.aod.shouldActivateSurfaceOnlyDrawWakeRenewal
 import com.eza.hyperglow.root.projection.shouldRenewAodDraw
 import com.eza.hyperglow.root.render.CanvasCadenceDriver
+import com.eza.hyperglow.root.render.InteractiveVsyncCadence
 import com.eza.hyperglow.root.render.PacedVsyncCadence
 import com.eza.hyperglow.root.surface.LyricSurfaceKind
 
@@ -101,5 +103,73 @@ internal class XiaomiHandlerDozeCadence : CanvasCadenceDriver {
     override fun cancel(view: View) {
         view.removeCallbacks(frameRunnable)
         tickCallback = null
+    }
+}
+
+/**
+ * Lockscreen cadence that survives full-screen AOD, where the keyguard keeps drawing while the
+ * panel dozes: display VSync while interactive, the AOD Handler pacing while [isDozing].
+ */
+internal class DozeSwitchingCadence(
+    private val isDozing: () -> Boolean,
+    private val interactive: CanvasCadenceDriver = InteractiveVsyncCadence(),
+    private val doze: CanvasCadenceDriver = XiaomiHandlerDozeCadence()
+) : CanvasCadenceDriver {
+    private var active = interactive
+
+    override val modeTag: String get() = active.modeTag
+    override val suppressesOffBeatInvalidation: Boolean get() = active.suppressesOffBeatInvalidation
+
+    override fun scheduleNext(
+        view: View,
+        delayMs: Long,
+        isActive: () -> Boolean,
+        onInactive: () -> Unit,
+        onTick: () -> Unit,
+        minIntervalFloorNanos: Long
+    ) {
+        val next = if (isDozing()) doze else interactive
+        if (next !== active) {
+            active.cancel(view)
+            active = next
+        }
+        active.scheduleNext(view, delayMs, isActive, onInactive, onTick, minIntervalFloorNanos)
+    }
+
+    override fun onDrawFinished(view: View, isGateActive: () -> Boolean) =
+        active.onDrawFinished(view, isGateActive)
+
+    override fun cancel(view: View) = active.cancel(view)
+
+    override fun consumeDiagnosticSuffix(): String = active.consumeDiagnosticSuffix()
+}
+
+internal class HostDrawWakeAttempt(
+    val result: AodDrawWakePulseResult,
+    val error: Exception? = null
+)
+
+/**
+ * Pulses `AODView.mWakeLock` through the two plugin methods HyperOS exposes. They belong to a
+ * plugin class that varies by AOD build, so anything but [AodDrawWakePulseResult.SUCCESS] means the
+ * caller has no draw lock and must take its own.
+ */
+internal fun pulseHostDrawWakeLock(wakeLock: Any, timeoutMs: Long): HostDrawWakeAttempt {
+    val type = wakeLock.javaClass
+    val setMaximum = runCatching {
+        type.getMethod("setMaxAcquireTime", Long::class.javaPrimitiveType)
+    }.getOrNull()
+    val acquire = runCatching { type.getMethod("acquire", String::class.java) }.getOrNull()
+    if (setMaximum == null || acquire == null) {
+        return HostDrawWakeAttempt(AodDrawWakePulseResult.MISSING_METHOD)
+    }
+    return try {
+        setMaximum.isAccessible = true
+        acquire.isAccessible = true
+        setMaximum.invoke(wakeLock, timeoutMs)
+        acquire.invoke(wakeLock, "HyperGlowUpdate")
+        HostDrawWakeAttempt(AodDrawWakePulseResult.SUCCESS)
+    } catch (error: Exception) {
+        HostDrawWakeAttempt(AodDrawWakePulseResult.INVOCATION_FAILED, error)
     }
 }

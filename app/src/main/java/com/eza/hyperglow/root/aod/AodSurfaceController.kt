@@ -5,6 +5,7 @@ import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.Display
 import android.view.Gravity
 import android.view.Surface
 import android.view.View
@@ -91,6 +92,12 @@ internal object AodSurfaceController : SystemUiLyricSubscriber {
     private var canvasPaddingLandscapeYPercent = 2f
     private var orientationFadeActive = false
     private var lastOrientationStep = 0
+    private var lastLogicalPadX = 0
+    private var lastLogicalPadY = 0
+    private var fullscreenBurnInActive = false
+    private var fullscreenBurnInStep = 0
+    private var fullscreenBurnInIntervalMs = FULLSCREEN_BURN_IN_DEFAULT_INTERVAL_MS
+    private var fullscreenBurnInOffset = FullscreenBurnInOffset.ZERO
 
     private var displayManager: DisplayManager? = null
     private var observedDisplayId = -1
@@ -109,6 +116,35 @@ internal object AodSurfaceController : SystemUiLyricSubscriber {
         val directSurface = surface ?: return@Runnable
         val host = activeHost ?: return@Runnable
         layoutSurface(root, directSurface, host)
+    }
+
+    private val fullscreenBurnInTick = object : Runnable {
+        override fun run() {
+            if (!fullscreenBurnInActive) return
+            val root = rootRef.get()
+            val directSurface = surface
+            val host = activeHost
+            val renderable = latestSnapshot?.let(::canRenderAod) == true
+            if (root == null || directSurface == null || host == null ||
+                !shouldRunFullscreenBurnIn(
+                    suppressStockAodContent = suppressStockAodContent,
+                    stockContentHidden = host.isStockContentHidden(),
+                    surfaceAttached = true,
+                    renderable = renderable
+                )
+            ) {
+                resetFullscreenBurnIn()
+                return
+            }
+            // A dark panel cannot burn in, and a redraw would only take a wake lock for it.
+            if (lastObservedDisplayState != Display.STATE_OFF) {
+                fullscreenBurnInStep = (fullscreenBurnInStep + 1) % fullscreenBurnInStepCount()
+                if (applyFullscreenBurnInOffset(root, directSurface, invalidate = true)) {
+                    host.presentStaticFrame(root)
+                }
+            }
+            mainHandler.postDelayed(this, fullscreenBurnInIntervalMs)
+        }
     }
 
     private val layoutChangeListener = View.OnLayoutChangeListener {
@@ -432,6 +468,7 @@ internal object AodSurfaceController : SystemUiLyricSubscriber {
         val wasStockHidden = host?.isStockContentHidden() == true
         host?.onSnapshotUpdated(resolvedSnapshot, renderable, wasFollowingPosition)
         updateOrientationMonitor()
+        syncFullscreenBurnIn(renderable, resolvedSnapshot.burnInIntervalMs)
         if (!renderable) {
             hideSurfaceOnly()
             return
@@ -593,6 +630,7 @@ internal object AodSurfaceController : SystemUiLyricSubscriber {
         val renderable = latestSnapshot?.let(::canRenderAod) == true
         val host = activeHost
         host?.onSurfaceHidden(renderable = renderable)
+        resetFullscreenBurnIn()
         updateOrientationMonitor()
         finishInitialReveal(updateGuard = false)
         surface?.animate()?.cancel()
@@ -624,6 +662,9 @@ internal object AodSurfaceController : SystemUiLyricSubscriber {
         canvasPaddingLandscapeYPercent = 2f
         orientationFadeActive = false
         lastOrientationStep = 0
+        lastLogicalPadX = 0
+        lastLogicalPadY = 0
+        resetFullscreenBurnIn()
         clockReserveTopPx = 0
         clockReserveBottomPx = 0
         layoutRequestPending = false
@@ -789,6 +830,8 @@ internal object AodSurfaceController : SystemUiLyricSubscriber {
         else canvasPaddingPortraitYPercent
         val padX = (frameWidth * padXPercent / 100f).roundToInt()
         val padY = (frameHeight * padYPercent / 100f).roundToInt()
+        lastLogicalPadX = padX
+        lastLogicalPadY = padY
         val padTop: Int
         val padBottom: Int
         if (side) {
@@ -799,12 +842,103 @@ internal object AodSurfaceController : SystemUiLyricSubscriber {
             padBottom = maxOf(padY, clockReserveBottomPx)
         }
         canvas.setLogicalPadding(padX, padTop, padX, padBottom)
+        if (fullscreenBurnInActive) {
+            val root = rootRef.get()
+            val directSurface = surface
+            if (root != null && directSurface != null) {
+                applyFullscreenBurnInOffset(root, directSurface, invalidate = false)
+            }
+        }
     }
 
     private fun centerLandscapeCanvas() {
         val canvas = lyricCanvas ?: return
-        if (canvas.translationX != 0f) canvas.translationX = 0f
-        if (canvas.translationY != 0f) canvas.translationY = 0f
+        val targetX = fullscreenBurnInOffset.dxPx.toFloat()
+        val targetY = fullscreenBurnInOffset.dyPx.toFloat()
+        if (canvas.translationX != targetX) canvas.translationX = targetX
+        if (canvas.translationY != targetY) canvas.translationY = targetY
+    }
+
+    private fun syncFullscreenBurnIn(renderable: Boolean, configuredIntervalMs: Long) {
+        val root = rootRef.get()
+        val directSurface = surface
+        val host = activeHost
+        val active = root != null && directSurface != null && host != null &&
+            shouldRunFullscreenBurnIn(
+                suppressStockAodContent = suppressStockAodContent,
+                stockContentHidden = host.isStockContentHidden(),
+                surfaceAttached = true,
+                renderable = renderable
+            )
+        if (!active) {
+            resetFullscreenBurnIn()
+            return
+        }
+        val nextIntervalMs = resolveFullscreenBurnInIntervalMs(configuredIntervalMs)
+        if (!fullscreenBurnInActive) {
+            fullscreenBurnInActive = true
+            // Every new scene starts one step on. The timer restarts with it, so a pattern that also
+            // restarted would never move for anyone whose scenes are shorter than the interval.
+            fullscreenBurnInStep = (fullscreenBurnInStep + 1) % fullscreenBurnInStepCount()
+            fullscreenBurnInIntervalMs = nextIntervalMs
+            applyFullscreenBurnInOffset(root, directSurface, invalidate = false)
+            mainHandler.removeCallbacks(fullscreenBurnInTick)
+            mainHandler.postDelayed(fullscreenBurnInTick, fullscreenBurnInIntervalMs)
+        } else {
+            if (fullscreenBurnInIntervalMs != nextIntervalMs) {
+                fullscreenBurnInIntervalMs = nextIntervalMs
+                mainHandler.removeCallbacks(fullscreenBurnInTick)
+                mainHandler.postDelayed(fullscreenBurnInTick, fullscreenBurnInIntervalMs)
+            }
+            applyFullscreenBurnInOffset(root, directSurface, invalidate = false)
+        }
+    }
+
+    private fun applyFullscreenBurnInOffset(
+        root: ViewGroup,
+        directSurface: View,
+        invalidate: Boolean
+    ): Boolean {
+        val side = lastOrientationStep == 90 || lastOrientationStep == 270
+        val bounds = computeFullscreenBurnInBounds(
+            overlayWidth = root.width,
+            overlayHeight = root.height,
+            surfacePadLeftPx = directSurface.paddingLeft,
+            surfacePadRightPx = directSurface.paddingRight,
+            logicalPadXPx = lastLogicalPadX,
+            logicalPadYPx = lastLogicalPadY,
+            isSideOrientation = side
+        )
+        val next = fullscreenBurnInOffsetForStep(fullscreenBurnInStep, bounds)
+        val changed = next != fullscreenBurnInOffset
+        fullscreenBurnInOffset = next
+        centerLandscapeCanvas()
+        if (changed) {
+            HookLogger.i(
+                TAG,
+                "Fullscreen AOD burn-in shift step=$fullscreenBurnInStep offset=(${next.dxPx},${next.dyPx})"
+            )
+        }
+        if (invalidate && changed) {
+            lyricCanvas?.invalidate()
+            directSurface.invalidate()
+            root.invalidate()
+        }
+        return changed
+    }
+
+    private fun resetFullscreenBurnIn() {
+        mainHandler.removeCallbacks(fullscreenBurnInTick)
+        val wasShifted = fullscreenBurnInOffset != FullscreenBurnInOffset.ZERO
+        fullscreenBurnInActive = false
+        fullscreenBurnInIntervalMs = FULLSCREEN_BURN_IN_DEFAULT_INTERVAL_MS
+        fullscreenBurnInOffset = FullscreenBurnInOffset.ZERO
+        centerLandscapeCanvas()
+        if (wasShifted) {
+            lyricCanvas?.invalidate()
+            surface?.invalidate()
+            rootRef.get()?.invalidate()
+        }
     }
 
     private fun updateDrawWake(surfaceWasVisible: Boolean = surface?.visibility == View.VISIBLE) {
@@ -1045,6 +1179,9 @@ internal object AodSurfaceController : SystemUiLyricSubscriber {
             rootHeight = root.height,
             stockBottom = hostLayout.stockBottom
         )
+        if (visible && snapshot != null) {
+            syncFullscreenBurnIn(renderable = true, configuredIntervalMs = snapshot.burnInIntervalMs)
+        }
         updateDrawWake()
         host.onSurfaceLayoutCompleted(directSurface, visible, wasVisible)
         return true
@@ -1095,6 +1232,7 @@ internal object AodSurfaceController : SystemUiLyricSubscriber {
         spicyAnimationView?.stop()
         spicyAnimationView?.visibility = View.GONE
         lastRenderContent = null
+        resetFullscreenBurnIn()
         updateDrawWake()
     }
 

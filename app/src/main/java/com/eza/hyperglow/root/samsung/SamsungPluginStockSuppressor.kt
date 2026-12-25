@@ -6,6 +6,8 @@ import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import com.eza.hyperglow.root.aod.HiddenStockContent
 import com.eza.hyperglow.root.platform.HookLogger
+import com.eza.hyperglow.root.platform.preDrawRegistration
+import com.eza.hyperglow.root.platform.unregisterFrom
 import java.lang.ref.WeakReference
 
 /**
@@ -24,12 +26,12 @@ internal class SamsungPluginStockSuppressor(
     @Volatile
     private var hiddenByModule = false
     private val hiddenContent = ArrayList<HiddenStockContent>()
-    private var holdAttached = false
 
     private val preDrawHold = ViewTreeObserver.OnPreDrawListener {
         reassert()
         true
     }
+    private val holdRegistration = preDrawRegistration(preDrawHold)
 
     val isHidden: Boolean get() = hiddenByModule
 
@@ -85,18 +87,10 @@ internal class SamsungPluginStockSuppressor(
         if (container.childCount > 0) listOf(container) else scanner.findPluginSubtreeRoots(root)
 
     private fun setPreDrawHold(active: Boolean) {
-        if (active == holdAttached) return
-        val observer = rootProvider()?.viewTreeObserver
-        if (active) {
-            if (observer == null || !observer.isAlive) return
-            observer.addOnPreDrawListener(preDrawHold)
-            holdAttached = true
-        } else {
-            if (observer != null && observer.isAlive) {
-                observer.removeOnPreDrawListener(preDrawHold)
-            }
-            holdAttached = false
-        }
+        if (active == holdRegistration.isRegistered) return
+        val root = rootProvider()
+        if (active) holdRegistration.register(root?.viewTreeObserver)
+        else holdRegistration.unregisterFrom(root)
     }
 
     companion object {

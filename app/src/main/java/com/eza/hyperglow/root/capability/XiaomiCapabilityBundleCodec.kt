@@ -26,6 +26,21 @@ internal object XiaomiCapabilityBundleCodec {
             KEY_CAPABILITIES,
             ArrayList(report.capabilities.map { it.name }.take(MAX_CAPABILITIES))
         )
+        val orderedHooks = report.hookInstallOutcomes.entries
+            .sortedBy { it.key.wireKey }
+            .take(MAX_HOOK_OUTCOMES)
+        putStringArrayList(
+            KEY_HOOK_TARGETS,
+            ArrayList(orderedHooks.map { it.key.wireKey })
+        )
+        putStringArrayList(
+            KEY_HOOK_OUTCOMES,
+            ArrayList(orderedHooks.map { it.value.wireValue })
+        )
+        putStringArrayList(
+            KEY_PRESENTATION_MARKERS,
+            ArrayList(report.presentationStatus.evidenceMarkers.sorted().take(MAX_PRESENTATION_MARKERS))
+        )
     }
 
     fun fromBundle(bundle: Bundle): XiaomiCapabilityReport? = decodeXiaomiCapabilityPayload(
@@ -39,7 +54,10 @@ internal object XiaomiCapabilityBundleCodec {
             experimentalModeActive = bundle.getBoolean(KEY_EXPERIMENTAL_ACTIVE, false),
             probeNames = bundle.getStringArrayList(KEY_PROBE_NAMES).orEmpty(),
             presentProbeNames = bundle.getStringArrayList(KEY_PRESENT_PROBES).orEmpty(),
-            capabilityNames = bundle.getStringArrayList(KEY_CAPABILITIES).orEmpty()
+            capabilityNames = bundle.getStringArrayList(KEY_CAPABILITIES).orEmpty(),
+            hookInstallTargets = bundle.getStringArrayList(KEY_HOOK_TARGETS).orEmpty(),
+            hookInstallOutcomes = bundle.getStringArrayList(KEY_HOOK_OUTCOMES).orEmpty(),
+            presentationMarkers = bundle.getStringArrayList(KEY_PRESENTATION_MARKERS).orEmpty()
         )
     )
 
@@ -80,10 +98,23 @@ internal object XiaomiCapabilityBundleCodec {
         val presentProbeNames = payload.presentProbeNames
         if (probeNames.size > MAX_PROBES || presentProbeNames.size > MAX_PROBES) return null
         if (!probeNames.toSet().containsAll(presentProbeNames)) return null
+        if (payload.hookInstallTargets.size != payload.hookInstallOutcomes.size ||
+            payload.hookInstallTargets.size > MAX_HOOK_OUTCOMES
+        ) return null
+        if (payload.presentationMarkers.size > MAX_PRESENTATION_MARKERS) return null
         val probes = probeNames.mapNotNull { name ->
             XiaomiSymbolProbe.entries.firstOrNull { it.name == name }
         }.distinct()
         val present = presentProbeNames.toSet()
+        val hookOutcomes = LinkedHashMap<HookInstallTarget, HookInstallOutcome>()
+        for (index in payload.hookInstallTargets.indices) {
+            val target = HookInstallTarget.fromWireKey(payload.hookInstallTargets[index]) ?: continue
+            val outcome = HookInstallOutcome.fromWireValue(payload.hookInstallOutcomes[index])
+                ?: return null
+            hookOutcomes[target] = outcome
+        }
+        val presentationMarkers = payload.presentationMarkers
+            .filterTo(linkedSetOf(), ::isValidPresentationMarker)
         val profileState = XiaomiProfileState.fromWireValue(
             payload.profileState
         ) ?: return null
@@ -102,7 +133,9 @@ internal object XiaomiCapabilityBundleCodec {
             capabilities = decodeCapabilities(payload.capabilityNames),
             profileState = profileState,
             experimentalModeActive = payload.experimentalModeActive,
-            rawProbes = probes.associateWith { it.name in present }
+            rawProbes = probes.associateWith { it.name in present },
+            hookInstallOutcomes = hookOutcomes,
+            presentationStatus = SurfacePresentationStatus.fromMarkers(presentationMarkers)
         )
     }
 
@@ -143,6 +176,8 @@ internal object XiaomiCapabilityBundleCodec {
     private const val MAX_VERSION_CHARS = 100
     private const val MAX_PROBES = 32
     private const val MAX_CAPABILITIES = 32
+    private const val MAX_HOOK_OUTCOMES = 32
+    private const val MAX_PRESENTATION_MARKERS = 32
     private const val KEY_PROTOCOL = "protocol"
     private const val KEY_REPORTED_AT = "reportedAtUtcMillis"
     private const val KEY_SYSTEM_UI = "systemUiVersion"
@@ -153,6 +188,9 @@ internal object XiaomiCapabilityBundleCodec {
     private const val KEY_PROBE_NAMES = "probeNames"
     private const val KEY_PRESENT_PROBES = "presentProbes"
     private const val KEY_CAPABILITIES = "capabilities"
+    private const val KEY_HOOK_TARGETS = "hookInstallTargets"
+    private const val KEY_HOOK_OUTCOMES = "hookInstallOutcomes"
+    private const val KEY_PRESENTATION_MARKERS = "presentationMarkers"
 }
 
 internal data class XiaomiCapabilityWirePayload(
@@ -165,5 +203,8 @@ internal data class XiaomiCapabilityWirePayload(
     val experimentalModeActive: Boolean = false,
     val probeNames: List<String> = emptyList(),
     val presentProbeNames: List<String> = emptyList(),
-    val capabilityNames: List<String> = emptyList()
+    val capabilityNames: List<String> = emptyList(),
+    val hookInstallTargets: List<String> = emptyList(),
+    val hookInstallOutcomes: List<String> = emptyList(),
+    val presentationMarkers: List<String> = emptyList()
 )

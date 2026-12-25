@@ -5,6 +5,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import com.eza.hyperglow.root.capability.HookInstallOutcome
+import com.eza.hyperglow.root.capability.HookInstallTarget
 import com.eza.hyperglow.root.capability.XiaomiCapability
 import com.eza.hyperglow.root.platform.HostCapabilityRegistry
 import com.eza.hyperglow.root.platform.HookLogger
@@ -113,11 +115,19 @@ internal object AodWakeBroker {
         }
         val hostField = hierarchyField(triggersClass, "mHost")
         if (hostField == null) {
+            HostCapabilityRegistry.recordHookInstall(
+                HookInstallTarget.AOD_WAKE_BROKER,
+                HookInstallOutcome.FAILED
+            )
             noteInstallSkip("m_host")
             return
         }
         val contextField = hierarchyField(triggersClass, "mContext")
         if (contextField == null) {
+            HostCapabilityRegistry.recordHookInstall(
+                HookInstallTarget.AOD_WAKE_BROKER,
+                HookInstallOutcome.FAILED
+            )
             noteInstallSkip("m_context")
             return
         }
@@ -127,6 +137,10 @@ internal object AodWakeBroker {
             SymbolRequest.method(DOZE_HOST_CLASS, "fireAodState", "boolean", "java.lang.String")
         )
         if (fireAodState == null) {
+            HostCapabilityRegistry.recordHookInstall(
+                HookInstallTarget.AOD_WAKE_BROKER,
+                HookInstallOutcome.FAILED
+            )
             noteInstallSkip("fire_aod_state")
             return
         }
@@ -144,6 +158,10 @@ internal object AodWakeBroker {
                 DozeTriggersConstructorHooker(hostField, contextField)
             )
         }
+        HostCapabilityRegistry.recordHookInstall(
+            HookInstallTarget.AOD_WAKE_BROKER,
+            HookInstallOutcome.INSTALLED
+        )
         HookLogger.i(
             TAG,
             "AOD wake broker hook installed constructors=${triggersClass.declaredConstructors.size}"

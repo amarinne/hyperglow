@@ -291,4 +291,72 @@ class LinkageTransitionModelsTest {
         visible = true,
         original = text
     )
+
+    /**
+     * Replays the Xiaomi 15 field report behind public issue #6: linkage starts, the full-screen
+     * AOD root attaches transparent and without its container, and the panel dims six seconds later.
+     */
+    @Test
+    fun fullScreenAodLeavesLyricsWithTheLockscreenWhenThePanelDims() {
+        val machine = LinkageStateMachine()
+        machine.attach(LyricSurfaceKind.LOCKSCREEN)
+        val token = machine.linkage(toLockscreen = false)
+        assertFalse(isAodRootPresentable(rootAlpha = 0f, stockContainerAttached = false))
+
+        machine.yieldAod()
+
+        assertEquals(LinkageTransitionState.LOCKSCREEN, machine.state)
+        assertEquals(
+            LinkageSceneRole.AUTHORITATIVE,
+            machine.authority.roleOf(LyricSurfaceKind.LOCKSCREEN)
+        )
+        assertEquals(LinkageSceneRole.INACTIVE, machine.authority.roleOf(LyricSurfaceKind.AOD))
+        // The dim edge and the target timeout of the abandoned handoff must both be inert.
+        assertFalse(machine.targetReady(token))
+        assertFalse(machine.timeout(token))
+        assertFalse(machine.recoverTimedOutTarget(LyricSurfaceKind.AOD))
+        assertFalse(shouldDelegateDozeToLockscreen(aodYielded = true, displayState = 2))
+        assertTrue(shouldDelegateDozeToLockscreen(aodYielded = true, displayState = 4))
+        assertTrue(shouldDelegateDozeToLockscreen(aodYielded = true, displayState = 3))
+        assertFalse(shouldDelegateDozeToLockscreen(aodYielded = false, displayState = 3))
+    }
+
+    @Test
+    fun fullScreenAodAttachingAfterTheTargetTimeoutRestoresTheLockscreenOwner() {
+        val machine = LinkageStateMachine()
+        machine.attach(LyricSurfaceKind.LOCKSCREEN)
+        assertTrue(machine.timeout(machine.linkage(toLockscreen = false)))
+        assertEquals(LinkageTransitionState.AOD_NO_CUSTOM_SURFACE, machine.state)
+
+        assertEquals(LinkageTransitionState.LOCKSCREEN, machine.yieldAod())
+    }
+
+    @Test
+    fun aodTakesTheSceneBackWhenItsRootBecomesPresentable() {
+        val machine = LinkageStateMachine()
+        machine.attach(LyricSurfaceKind.LOCKSCREEN)
+        machine.attach(LyricSurfaceKind.AOD)
+        machine.yieldAod()
+        assertEquals(LinkageTransitionState.LOCKSCREEN, machine.state)
+
+        assertEquals(LinkageTransitionState.AOD, machine.attach(LyricSurfaceKind.AOD))
+    }
+
+    @Test
+    fun aodWithoutALockscreenSurfaceYieldsToNobody() {
+        val machine = LinkageStateMachine()
+        machine.attach(LyricSurfaceKind.AOD)
+
+        assertEquals(LinkageTransitionState.DETACHED, machine.yieldAod())
+        assertEquals(LinkageTransitionState.LOCKSCREEN, machine.attach(LyricSurfaceKind.LOCKSCREEN))
+    }
+
+    @Test
+    fun aodRootIsPresentableOnlyWhileVisibleWithItsStockContent() {
+        assertTrue(isAodRootPresentable(rootAlpha = 1f, stockContainerAttached = true))
+        // Scheduled AOD switches into full-screen mode on an already inflated root.
+        assertFalse(isAodRootPresentable(rootAlpha = 0f, stockContainerAttached = true))
+        // checkFullAodVisibility(false) raises alpha to cover the panel in black, not to show AOD.
+        assertFalse(isAodRootPresentable(rootAlpha = 1f, stockContainerAttached = false))
+    }
 }

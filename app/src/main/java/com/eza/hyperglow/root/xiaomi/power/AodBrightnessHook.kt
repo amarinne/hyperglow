@@ -3,6 +3,9 @@ package com.eza.hyperglow.root.xiaomi.power
 import android.os.Handler
 import android.os.Looper
 import com.eza.hyperglow.customization.AodBrightnessMode
+import com.eza.hyperglow.root.capability.HookInstallOutcome
+import com.eza.hyperglow.root.capability.HookInstallTarget
+import com.eza.hyperglow.root.platform.HostCapabilityRegistry
 import com.eza.hyperglow.root.platform.HookLogger
 import com.eza.hyperglow.root.platform.HookRegistry
 import com.eza.hyperglow.root.platform.loaderTag
@@ -60,6 +63,10 @@ object AodBrightnessHook {
             constructor.isAccessible = true
             HookRegistry.hook(module, FEATURE_ID, constructor, constructorHooker)
         }
+        HostCapabilityRegistry.recordHookInstall(
+            HookInstallTarget.AOD_BRIGHTNESS,
+            HookInstallOutcome.INSTALLED
+        )
         HookLogger.i(
             TAG,
             "AOD brightness hooks installed constructors=${adapterClass.declaredConstructors.size} " +
@@ -73,6 +80,10 @@ object AodBrightnessHook {
      * silently inert. Name the seam, once per loader, so a field log says which member is missing.
      */
     private fun missingSeam(classLoader: ClassLoader, seam: String) {
+        HostCapabilityRegistry.recordHookInstall(
+            HookInstallTarget.AOD_BRIGHTNESS,
+            HookInstallOutcome.FAILED
+        )
         if (!loggedMissingSeams.add("$seam@${System.identityHashCode(classLoader)}")) return
         HookLogger.w(TAG, "AOD brightness hook seam unresolved $seam loader=${loaderTag(classLoader)}")
     }

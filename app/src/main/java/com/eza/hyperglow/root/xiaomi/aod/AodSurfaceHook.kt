@@ -3,10 +3,14 @@ package com.eza.hyperglow.root.xiaomi.aod
 import android.view.View
 import android.view.ViewGroup
 import com.eza.hyperglow.root.aod.AodSurfaceController
+import com.eza.hyperglow.root.capability.HookInstallOutcome
+import com.eza.hyperglow.root.capability.HookInstallTarget
+import com.eza.hyperglow.root.platform.HostCapabilityRegistry
 import com.eza.hyperglow.root.platform.HookLogger
 import com.eza.hyperglow.root.platform.HookRegistry
 import com.eza.hyperglow.root.symbols.SymbolRequest
 import com.eza.hyperglow.root.symbols.SymbolResolver
+import com.eza.hyperglow.root.xiaomi.model.XiaomiAodHostResolver
 import io.github.libxposed.api.XposedInterface.Chain
 import io.github.libxposed.api.XposedInterface.Hooker
 import io.github.libxposed.api.XposedModule
@@ -14,8 +18,9 @@ import java.util.Collections
 import java.util.WeakHashMap
 
 object AodSurfaceHook {
-    private const val AOD_VIEW_CLASS = "com.miui.aod.AODView"
     private const val FEATURE_ID = "aod-surface"
+    @Volatile
+    private var loggedMissingHost = false
     private val hookedClassLoaders = Collections.synchronizedSet(
         Collections.newSetFromMap(WeakHashMap<ClassLoader, Boolean>())
     )
@@ -37,18 +42,49 @@ object AodSurfaceHook {
                 HookLogger.w(TAG, "Stock visibility enforcement unavailable", error)
             }
         }
-        val aodViewClass = SymbolResolver.resolveClass(
-            classLoader, FEATURE_ID, AOD_VIEW_CLASS
-        ) ?: return
+        val aodViewClass = XiaomiAodHostResolver.resolve(classLoader) ?: run {
+            if (XiaomiAodHostResolver.looksLikeAodLoader(classLoader)) {
+                if (!loggedMissingHost) {
+                    loggedMissingHost = true
+                    HookLogger.w(
+                        TAG,
+                        "AOD host class unresolved (checked AODView + structure) " +
+                            "loader=${classLoader.javaClass.simpleName}"
+                    )
+                }
+                HostCapabilityRegistry.recordHookInstall(
+                    HookInstallTarget.AOD_SURFACE,
+                    HookInstallOutcome.FAILED
+                )
+            }
+            return
+        }
         if (!hookedClassLoaders.add(classLoader)) return
+        val hostClassName = aodViewClass.name
         val attached = SymbolResolver.resolveMethod(
-            classLoader, FEATURE_ID, SymbolRequest.method(AOD_VIEW_CLASS, "onAttachedToWindow")
-        ) ?: return
+            classLoader, FEATURE_ID, SymbolRequest.method(hostClassName, "onAttachedToWindow")
+        ) ?: run {
+            HostCapabilityRegistry.recordHookInstall(
+                HookInstallTarget.AOD_SURFACE,
+                HookInstallOutcome.FAILED
+            )
+            return
+        }
         val detached = SymbolResolver.resolveMethod(
-            classLoader, FEATURE_ID, SymbolRequest.method(AOD_VIEW_CLASS, "onDetachedFromWindow")
-        ) ?: return
+            classLoader, FEATURE_ID, SymbolRequest.method(hostClassName, "onDetachedFromWindow")
+        ) ?: run {
+            HostCapabilityRegistry.recordHookInstall(
+                HookInstallTarget.AOD_SURFACE,
+                HookInstallOutcome.FAILED
+            )
+            return
+        }
         HookRegistry.hook(module, FEATURE_ID, attached, AttachedHooker())
         HookRegistry.hook(module, FEATURE_ID, detached, DetachedHooker())
+        HostCapabilityRegistry.recordHookInstall(
+            HookInstallTarget.AOD_SURFACE,
+            HookInstallOutcome.INSTALLED
+        )
         HookLogger.i(TAG, "Direct AOD hooks installed")
     }
 

@@ -6,17 +6,43 @@ import android.os.Build
 import android.os.SystemClock
 import com.eza.hyperglow.BuildConfig
 import com.eza.hyperglow.logging.DiagnosticLoggingPreferences
+import com.eza.hyperglow.aod.AodRenderConfig
 import com.eza.hyperglow.aod.AodRenderPreferences
 import com.eza.hyperglow.aod.AodStateBridge
+import com.eza.hyperglow.aod.StoredXiaomiCapabilityReport
 import com.eza.hyperglow.aod.XiaomiCapabilityStore
-import com.eza.hyperglow.bridge.SpicyBridgeStore
+import com.eza.hyperglow.bridge.SpicyBridgeDocument
 import com.eza.hyperglow.bridge.SpicyBridgeDocumentStore
+import com.eza.hyperglow.bridge.SpicyBridgeState
+import com.eza.hyperglow.bridge.SpicyBridgeStore
 import com.eza.hyperglow.aod.CustomizationRepository
 import com.eza.hyperglow.customization.SceneCompiler
 import java.time.Instant
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+/** Everything the report states about this device, read once before assembly. */
+internal data class DiagnosticReportInputs(
+    val reportId: String,
+    val category: HyperGlowReportCategory,
+    val description: String,
+    val startedAtUtcMillis: Long?,
+    val finishedAtUtcMillis: Long,
+    val previousDiagnosticLogging: Boolean?,
+    val captured: CapturedDiagnosticData,
+    val commonMetadata: DiagnosticCommonMetadata,
+    val capability: StoredXiaomiCapabilityReport,
+    val capabilityAgeMs: Long?,
+    val renderPreferences: AodRenderConfig,
+    val aodConfigured: Boolean,
+    val lockscreenConfigured: Boolean,
+    val systemUiCallbackPresent: Boolean,
+    val diagnosticLoggingEnabled: Boolean,
+    val producer: SpicyBridgeState?,
+    val producerAgeMs: Long?,
+    val lyricDocument: SpicyBridgeDocument?
+)
 
 internal object DiagnosticReportFactory {
     suspend fun createCapturedReport(
@@ -54,21 +80,51 @@ internal object DiagnosticReportFactory {
         val lockscreenConfigured = document.profiles[SceneCompiler.SURFACE_LOCKSCREEN]?.enabled
             ?: renderPreferences.lockscreenEnabled
         val producer = SpicyBridgeStore.state.value?.takeIf { SpicyBridgeStore.isCurrentActive(it) }
-        val producerAge = producer?.let {
-            (SystemClock.elapsedRealtime() - it.receivedAtElapsedMs).coerceAtLeast(0L)
-        }
-        val lyricDocument = SpicyBridgeDocumentStore.state.value?.takeIf { document ->
-            producer != null && document.matches(producer)
-        }
-        val capabilityAge = capability.reportedAtUtcMillis.takeIf { capability.hasReport && it > 0L }
-            ?.let { (System.currentTimeMillis() - it).coerceAtLeast(0L) }
+        return assemble(
+            DiagnosticReportInputs(
+                reportId = reportId,
+                category = category,
+                description = description,
+                startedAtUtcMillis = startedAtUtcMillis,
+                finishedAtUtcMillis = finishedAtUtcMillis,
+                previousDiagnosticLogging = previousDiagnosticLogging,
+                captured = captured,
+                commonMetadata = collectCommonMetadata(context),
+                capability = capability,
+                capabilityAgeMs = capability.reportedAtUtcMillis
+                    .takeIf { capability.hasReport && it > 0L }
+                    ?.let { (System.currentTimeMillis() - it).coerceAtLeast(0L) },
+                renderPreferences = renderPreferences,
+                aodConfigured = aodConfigured,
+                lockscreenConfigured = lockscreenConfigured,
+                systemUiCallbackPresent = AodStateBridge.hasSystemUiCallback(),
+                diagnosticLoggingEnabled = DiagnosticLoggingPreferences.read(context),
+                producer = producer,
+                producerAgeMs = producer?.let {
+                    (SystemClock.elapsedRealtime() - it.receivedAtElapsedMs).coerceAtLeast(0L)
+                },
+                lyricDocument = SpicyBridgeDocumentStore.state.value?.takeIf { lyrics ->
+                    producer != null && lyrics.matches(producer)
+                }
+            )
+        )
+    }
+
+    /** Builds and validates the report from values already read, so tests cover the shipped path. */
+    internal fun assemble(inputs: DiagnosticReportInputs): DiagnosticReportEnvelope = with(inputs) {
         val profileState = if (capability.hasReport) {
             capability.profileState.wireValue
         } else {
             "no_systemui_report"
         }
-        val commonMetadata = collectCommonMetadata(context)
-        val systemUiCallbackPresent = AodStateBridge.hasSystemUiCallback()
+        val presentation = capability.presentationStatus
+        val diagnosticPresentation = DiagnosticPresentationStatus(
+            aodSurfaceAttached = presentation.aodSurfaceAttached,
+            aodFirstFrameRendered = presentation.aodFirstFrameRendered,
+            lockscreenSurfaceAttached = presentation.lockscreenSurfaceAttached,
+            lockscreenFirstFrameRendered = presentation.lockscreenFirstFrameRendered,
+            evidenceMarkers = presentation.evidenceMarkers.sorted()
+        )
         val setupChecks = resolveHyperGlowSetupChecks(
             HyperGlowSetupInput(
                 rootAccessStatus = captured.rootAccessStatus,
@@ -82,10 +138,14 @@ internal object DiagnosticReportFactory {
                 spicyExPackagePresent =
                     commonMetadata.packageVersions["spicy_ex"]?.present == true,
                 spotifyPackagePresent = commonMetadata.packageVersions["spotify"]?.present == true,
-                spicySetup = captured.spicySetup
+                spicySetup = captured.spicySetup,
+                hookInstallOutcomes = capability.hookInstallOutcomes,
+                aodConfigured = aodConfigured,
+                lockscreenConfigured = lockscreenConfigured,
+                presentationStatus = diagnosticPresentation
             )
         )
-        return DiagnosticReportEnvelope(
+        DiagnosticReportEnvelope(
             reportId = reportId,
             createdAtUtc = Instant.ofEpochMilli(finishedAtUtcMillis).toString(),
             category = category.wireValue,
@@ -93,7 +153,7 @@ internal object DiagnosticReportFactory {
             commonMetadata = commonMetadata,
             productMetadata = HyperGlowProductMetadata(
                 capabilityReportProtocol = capability.protocolVersion,
-                capabilityReportAgeMs = capabilityAge,
+                capabilityReportAgeMs = capabilityAgeMs,
                 profileState = profileState,
                 rawSymbolProbes = capability.rawProbes.toSortedMap(),
                 resolvedCapabilities = if (capability.hasReport) {
@@ -101,6 +161,8 @@ internal object DiagnosticReportFactory {
                 } else {
                     emptyList()
                 },
+                hookInstallOutcomes = capability.hookInstallOutcomes.toSortedMap(),
+                presentationStatus = diagnosticPresentation,
                 configuredSurfaces = linkedMapOf(
                     "aod" to aodConfigured,
                     "lockscreen" to lockscreenConfigured
@@ -109,9 +171,9 @@ internal object DiagnosticReportFactory {
                 spotifyProducerStatePresent = producer != null,
                 spotifyProducerSafeStatus = producer?.status ?: "absent",
                 spotifyProducerPlaying = producer?.playing,
-                spotifyProducerStateAgeMs = producerAge,
+                spotifyProducerStateAgeMs = producerAgeMs,
                 diagnosticLoggingAvailable = BuildConfig.TRACE_LOGGING_AVAILABLE,
-                diagnosticLoggingEnabled = DiagnosticLoggingPreferences.read(context),
+                diagnosticLoggingEnabled = diagnosticLoggingEnabled,
                 rootAccessStatus = captured.rootAccessStatus,
                 currentMediaEvidence = producer?.takeIf {
                     it.trackUri.startsWith("spotify:track:") && it.title.isNotBlank()
@@ -135,7 +197,7 @@ internal object DiagnosticReportFactory {
                             .utf8Prefix(DiagnosticLimits.LYRIC_LINE_BYTES),
                         translatedLine = it.translatedLine
                             .utf8Prefix(DiagnosticLimits.LYRIC_LINE_BYTES),
-                        stateAgeMs = producerAge
+                        stateAgeMs = producerAgeMs
                     )
                 } ?: emptyMediaEvidence(),
                 setupChecks = setupChecks
@@ -153,28 +215,31 @@ internal object DiagnosticReportFactory {
                 diagnosticEventsAndLogs = captured.logs,
                 crashExcerpt = captured.crashExcerpt,
                 lsposedModuleLines = captured.lsposedLines,
-                runtimeSettings = linkedMapOf(
-                    "aodConfigured" to aodConfigured.toString(),
-                    "lockscreenConfigured" to lockscreenConfigured.toString(),
-                    "keepAodActive" to renderPreferences.keepAwake.toString(),
-                    "keepAodActiveWithoutTimedLyrics" to
-                        renderPreferences.keepAwakeUnsynced.toString(),
-                    "keepAodActiveDurationMs" to renderPreferences.keepAwakeDurationMs.toString(),
-                    "noLyricsBehavior" to renderPreferences.noLyricsBehavior,
-                    "lockscreenKeepAwake" to renderPreferences.lockscreenKeepAwake.toString(),
-                    "raiseToAod" to renderPreferences.raiseToAod.toString(),
-                    "positionFollowing" to
-                        renderPreferences.experimentalPositionFollowing.toString(),
-                    "burnInPattern" to
-                        renderPreferences.burnInPattern,
-                    "diagnosticLogging" to
-                        DiagnosticLoggingPreferences.read(context).toString(),
-                    "diagnosticLoggingDuringCapture" to
-                        (startedAtUtcMillis != null && BuildConfig.TRACE_LOGGING_AVAILABLE).toString()
-                )
+                runtimeSettings = DiagnosticRuntimeSetting.entries.associate {
+                    it.wireKey to runtimeSettingValue(it)
+                }
             )
         ).also { DiagnosticReportCodec.encode(it) }
     }
+
+    private fun DiagnosticReportInputs.runtimeSettingValue(
+        setting: DiagnosticRuntimeSetting
+    ): String = when (setting) {
+        DiagnosticRuntimeSetting.AOD_CONFIGURED -> aodConfigured
+        DiagnosticRuntimeSetting.LOCKSCREEN_CONFIGURED -> lockscreenConfigured
+        DiagnosticRuntimeSetting.KEEP_AOD_ACTIVE -> renderPreferences.keepAwake
+        DiagnosticRuntimeSetting.KEEP_AOD_ACTIVE_WITHOUT_TIMED_LYRICS ->
+            renderPreferences.keepAwakeUnsynced
+        DiagnosticRuntimeSetting.KEEP_AOD_ACTIVE_DURATION_MS -> renderPreferences.keepAwakeDurationMs
+        DiagnosticRuntimeSetting.NO_LYRICS_BEHAVIOR -> renderPreferences.noLyricsBehavior
+        DiagnosticRuntimeSetting.LOCKSCREEN_KEEP_AWAKE -> renderPreferences.lockscreenKeepAwake
+        DiagnosticRuntimeSetting.RAISE_TO_AOD -> renderPreferences.raiseToAod
+        DiagnosticRuntimeSetting.POSITION_FOLLOWING -> renderPreferences.experimentalPositionFollowing
+        DiagnosticRuntimeSetting.BURN_IN_PATTERN -> renderPreferences.burnInPattern
+        DiagnosticRuntimeSetting.DIAGNOSTIC_LOGGING -> diagnosticLoggingEnabled
+        DiagnosticRuntimeSetting.DIAGNOSTIC_LOGGING_DURING_CAPTURE ->
+            startedAtUtcMillis != null && BuildConfig.TRACE_LOGGING_AVAILABLE
+    }.toString()
 
     private fun collectCommonMetadata(context: Context): DiagnosticCommonMetadata =
         DiagnosticCommonMetadata(
@@ -192,19 +257,13 @@ internal object DiagnosticReportFactory {
             androidDisplay = Build.DISPLAY.orEmpty().utf8Prefix(256),
             androidIncremental = Build.VERSION.INCREMENTAL.orEmpty().utf8Prefix(256),
             buildFingerprint = Build.FINGERPRINT.orEmpty().utf8Prefix(1_024),
-            xiaomiOsProperties = readProperties(XIAOMI_PROPERTY_KEYS),
+            xiaomiOsProperties = readProperties(DIAGNOSTIC_XIAOMI_PROPERTIES),
             locales = context.resources.configuration.locales.toLanguageTags()
                 .split(',')
                 .filter(String::isNotBlank)
                 .take(8)
                 .map { it.utf8Prefix(64) },
-            packageVersions = linkedMapOf(
-                "hyperglow" to packageVersion(context, context.packageName),
-                "systemui" to packageVersion(context, "com.android.systemui"),
-                "xiaomi_aod" to packageVersion(context, "com.miui.aod"),
-                "spicy_ex" to packageVersion(context, SPICY_EX_PACKAGE),
-                "spotify" to packageVersion(context, "com.spotify.music")
-            )
+            packageVersions = DIAGNOSTIC_PACKAGES.mapValues { packageVersion(context, it.value) }
         )
 
     @Suppress("DEPRECATION")
@@ -265,16 +324,6 @@ internal object DiagnosticReportFactory {
         return ordered
     }
 
-    private val XIAOMI_PROPERTY_KEYS = listOf(
-        "ro.mi.os.version.name",
-        "ro.mi.os.version.incremental",
-        "ro.miui.ui.version.name",
-        "ro.miui.ui.version.code",
-        "ro.product.mod_device",
-        "ro.miui.build.region"
-    )
-
-    private const val SPICY_EX_PACKAGE = "com.eza.spicyex"
     private const val PROPERTY_TIMEOUT_MS = 500L
 
     private fun emptyMediaEvidence() = DiagnosticMediaEvidence(

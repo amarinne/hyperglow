@@ -26,6 +26,9 @@ internal object AodPowerCoordinator : SystemUiLyricSubscriber {
     private var graceActive = false
     private var lastWakeSignal = Long.MIN_VALUE
     private var lastDetachedRetrySignal = Long.MIN_VALUE
+    private var lastSameSongResumeWakeElapsedMs = Long.MIN_VALUE
+    private var pausedBeforeResume = false
+    private var aodHostHidden = false
     private var lifetimeActive = false
     private var lifetimeActiveSinceElapsedMs = Long.MIN_VALUE
     private var hideRaceRecoveryPending = false
@@ -37,11 +40,16 @@ internal object AodPowerCoordinator : SystemUiLyricSubscriber {
         graceEligible = false
         keepAliveRequested = false
         guardCause = "grace-expired"
+        // Expiry hands the panel back to Xiaomi, which darkens it. Lyrics returning in the same song
+        // carry the same wake identity, so forget it or they return to a dark panel.
+        lastWakeSignal = Long.MIN_VALUE
+        lastDetachedRetrySignal = Long.MIN_VALUE
         HookLogger.i(TAG, "AOD power grace expired")
         updateLifetimeGuard()
     }
 
     fun onSurfaceAttached() {
+        aodHostHidden = false
         if (surfaceAttached) return
         surfaceAttached = true
         guardCause = "surface-attached"
@@ -50,10 +58,20 @@ internal object AodPowerCoordinator : SystemUiLyricSubscriber {
 
     fun onSurfaceDetached() {
         aodDisplayOff = false
+        aodHostHidden = false
         if (!surfaceAttached) return
         surfaceAttached = false
         guardCause = "surface-detached"
         updateLifetimeGuard()
+    }
+
+    /** Reached from Xiaomi's own call sites; every other input to this object is on main. */
+    fun onAodHostVisibility(visible: Boolean) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            aodHostHidden = !visible
+        } else {
+            mainHandler.post { aodHostHidden = !visible }
+        }
     }
 
     /**
@@ -68,6 +86,9 @@ internal object AodPowerCoordinator : SystemUiLyricSubscriber {
     fun onAodDisplayState(state: Int) {
         val off = isAodDisplayOffState(state)
         if (off == aodDisplayOff) return
+        // Only a real off-to-on edge. Display callbacks also fire for brightness and refresh rate, and
+        // one of those during Xiaomi's hide animation would read as a visible AOD.
+        if (!off) aodHostHidden = false
         aodDisplayOff = off
         if (!off || lastWakeSignal == Long.MIN_VALUE) return
         if (!shouldRecoverRacedAodHide(
@@ -87,7 +108,10 @@ internal object AodPowerCoordinator : SystemUiLyricSubscriber {
         projectionVisible = snapshot.visible
         guardCause = "snapshot visible=${snapshot.visible} playing=${snapshot.playbackActive} " +
             "keepAlive=${snapshot.keepAlive} aodEnabled=${snapshot.aodEnabled} grace=$graceActive"
+        val resumedFromPause: Boolean
         if (snapshot.visible) {
+            resumedFromPause = snapshot.playbackActive && pausedBeforeResume
+            if (snapshot.playbackActive) pausedBeforeResume = false
             aodEnabled = snapshot.aodEnabled
             keepAliveRequested = snapshot.aodEnabled && snapshot.playbackActive && snapshot.keepAlive
             graceEligible = hasPersistentAodPowerIntent(snapshot)
@@ -99,16 +123,50 @@ internal object AodPowerCoordinator : SystemUiLyricSubscriber {
                 graceEligible = graceEligible
             )
         ) {
+            resumedFromPause = false
             startGrace()
         } else {
+            resumedFromPause = false
+            if (!snapshot.playbackActive && lastWakeSignal != Long.MIN_VALUE) {
+                pausedBeforeResume = true
+            }
             cancelGrace()
             keepAliveRequested = false
             graceEligible = false
         }
         updateLifetimeGuard()
+        val nowElapsedMs = SystemClock.elapsedRealtime()
+        val wakeAllowed = snapshot.aodEnabled && snapshot.visible && snapshot.playbackActive
+        val sameSongResume = resumedFromPause && snapshot.wakeSignal == lastWakeSignal
+        val aodOff = !surfaceAttached || aodDisplayOff || aodHostHidden
+        val resumeWake = shouldWakeOnSameSongResume(
+            allowed = wakeAllowed,
+            previousSignal = lastWakeSignal,
+            incomingSignal = snapshot.wakeSignal,
+            pausedBeforeResume = resumedFromPause,
+            aodOff = aodOff,
+            lastResumeWakeElapsedMs = lastSameSongResumeWakeElapsedMs,
+            nowElapsedMs = nowElapsedMs
+        )
+        // A decision made for a dark AOD, or by the cooldown, is final. Without this the detached retry
+        // or the hide-race recovery woke AOD about a second after the cooldown had refused it.
+        if (settlesSameSongResume(
+                sameSongResume = sameSongResume,
+                aodOff = aodOff,
+                cooldownActive = isSameSongResumeCooldownActive(
+                    lastSameSongResumeWakeElapsedMs,
+                    nowElapsedMs
+                )
+            )
+        ) {
+            lastDetachedRetrySignal = snapshot.wakeSignal
+            if (!resumeWake) hideRaceRecoveryPending = false
+        }
         dispatchWake(
-            snapshot.wakeSignal,
-            snapshot.aodEnabled && snapshot.visible && snapshot.playbackActive
+            signal = snapshot.wakeSignal,
+            allowed = wakeAllowed,
+            resumeWake = resumeWake,
+            nowElapsedMs = nowElapsedMs
         )
     }
 
@@ -116,6 +174,7 @@ internal object AodPowerCoordinator : SystemUiLyricSubscriber {
         guardCause = "keepalive playing=${signal.playbackActive} keepAlive=${signal.keepAlive} " +
             "grace=$graceActive"
         if (!signal.playbackActive) {
+            if (lastWakeSignal != Long.MIN_VALUE) pausedBeforeResume = true
             cancelGrace()
             keepAliveRequested = false
             graceEligible = false
@@ -147,6 +206,9 @@ internal object AodPowerCoordinator : SystemUiLyricSubscriber {
 
     override fun onLyricProjectionStale() {
         if (shouldRetainAodPowerOnProjectionStale(keepAliveRequested)) {
+            // A frozen app process keeps its Binder alive, so no disconnect ever follows this edge.
+            // Without the grace the hide suppression outlived the lyrics until the process thawed.
+            startGrace()
             guardCause = "projection-stale-retained"
             updateLifetimeGuard()
         } else {
@@ -167,9 +229,12 @@ internal object AodPowerCoordinator : SystemUiLyricSubscriber {
         aodEnabled = false
         projectionVisible = false
         aodDisplayOff = false
+        aodHostHidden = false
+        pausedBeforeResume = false
         hideRaceRecoveryPending = false
         lastWakeSignal = Long.MIN_VALUE
         lastDetachedRetrySignal = Long.MIN_VALUE
+        // The resume cooldown survives on purpose: a bridge reconnect must not reopen it.
         updateLifetimeGuard()
     }
 
@@ -195,9 +260,15 @@ internal object AodPowerCoordinator : SystemUiLyricSubscriber {
         AodLifetimeController.setLyricActive(active)
     }
 
-    private fun dispatchWake(signal: Long, allowed: Boolean, forceRetry: Boolean = false) {
+    private fun dispatchWake(
+        signal: Long,
+        allowed: Boolean,
+        forceRetry: Boolean = false,
+        resumeWake: Boolean = false,
+        nowElapsedMs: Long = SystemClock.elapsedRealtime()
+    ) {
         val newSignal = isNewAodWakeSignal(lastWakeSignal, signal)
-        if (!allowed || (!newSignal && !forceRetry)) return
+        if (!allowed || (!newSignal && !forceRetry && !resumeWake)) return
         // Consume a content wake identity before calling the broker. A rejected request usually
         // means Xiaomi has torn down the AOD host; leaving the identity unrecorded turns every
         // heartbeat into another normal request and creates an attach/wake loop. The bounded
@@ -205,10 +276,14 @@ internal object AodPowerCoordinator : SystemUiLyricSubscriber {
         if (newSignal) lastWakeSignal = signal
         if (forceRetry) lastDetachedRetrySignal = signal
         val accepted = AodWakeBroker.requestWake(signal)
+        if (resumeWake && accepted) {
+            lastSameSongResumeWakeElapsedMs = nowElapsedMs
+        }
         HookLogger.i(
             TAG,
             "AOD wake requested signal=$signal attached=$surfaceAttached " +
-                "displayOff=$aodDisplayOff retry=$forceRetry accepted=$accepted"
+                "displayOff=$aodDisplayOff hostHidden=$aodHostHidden " +
+                "retry=$forceRetry resume=$resumeWake accepted=$accepted"
         )
     }
 
@@ -280,6 +355,45 @@ internal fun isAodDisplayOffState(state: Int): Boolean = state == 1
 
 /** Bounds recovery to Xiaomi's hide animation; the captured race lost the panel 1.79 s in. */
 internal const val HIDE_RACE_RECOVERY_WINDOW_MS = 2_500L
+
+/**
+ * Minimum spacing between same-song resume wakes after a pause turned AOD off.
+ * Prevents pocket or headset double-tap pause/resume cycles from relighting the panel in a loop.
+ */
+internal const val SAME_SONG_RESUME_WAKE_COOLDOWN_MS = 30_000L
+
+internal fun shouldWakeOnSameSongResume(
+    allowed: Boolean,
+    previousSignal: Long,
+    incomingSignal: Long,
+    pausedBeforeResume: Boolean,
+    aodOff: Boolean,
+    lastResumeWakeElapsedMs: Long,
+    nowElapsedMs: Long,
+    cooldownMs: Long = SAME_SONG_RESUME_WAKE_COOLDOWN_MS
+): Boolean {
+    if (!allowed || !pausedBeforeResume || !aodOff) return false
+    if (incomingSignal == 0L || incomingSignal != previousSignal) return false
+    return !isSameSongResumeCooldownActive(lastResumeWakeElapsedMs, nowElapsedMs, cooldownMs)
+}
+
+internal fun isSameSongResumeCooldownActive(
+    lastResumeWakeElapsedMs: Long,
+    nowElapsedMs: Long,
+    cooldownMs: Long = SAME_SONG_RESUME_WAKE_COOLDOWN_MS
+): Boolean = lastResumeWakeElapsedMs != Long.MIN_VALUE &&
+    nowElapsedMs - lastResumeWakeElapsedMs < cooldownMs.coerceAtLeast(0L)
+
+/**
+ * Whether a resume settles the wake question, so no later path may answer it differently. A resume
+ * that finds AOD still lit outside the cooldown settles nothing: the hide that follows a confirmed
+ * pause starts half a second later, and recovering from it is what keeps the panel on.
+ */
+internal fun settlesSameSongResume(
+    sameSongResume: Boolean,
+    aodOff: Boolean,
+    cooldownActive: Boolean
+): Boolean = sameSongResume && (aodOff || cooldownActive)
 
 internal fun shouldActivateAodPowerLifetime(
     surfaceAttached: Boolean,

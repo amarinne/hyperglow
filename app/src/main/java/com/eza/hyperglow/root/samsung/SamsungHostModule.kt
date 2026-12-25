@@ -1,5 +1,7 @@
 package com.eza.hyperglow.root.samsung
 
+import com.eza.hyperglow.root.capability.HookInstallOutcome
+import com.eza.hyperglow.root.capability.HookInstallTarget
 import com.eza.hyperglow.root.platform.HostCapabilityRegistry
 import com.eza.hyperglow.root.platform.HookLogger
 import com.eza.hyperglow.root.platform.SystemUiOemHost
@@ -25,6 +27,12 @@ internal object SamsungHostModule : SystemUiOemHost {
         try {
             SamsungAodSurfaceHook.install(module, classLoader)
         } catch (error: Exception) {
+            if (isSamsungSystemUiHost(classLoader)) {
+                HostCapabilityRegistry.recordHookInstall(
+                    HookInstallTarget.AOD_SURFACE,
+                    HookInstallOutcome.FAILED
+                )
+            }
             HookLogger.w(TAG, "Samsung AOD hook unavailable", error)
         }
     }

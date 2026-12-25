@@ -1,5 +1,8 @@
 package com.eza.hyperglow.aod
 
+import com.eza.hyperglow.root.capability.HookInstallOutcome
+import com.eza.hyperglow.root.capability.HookInstallTarget
+import com.eza.hyperglow.root.capability.SurfacePresentationStatus
 import com.eza.hyperglow.root.capability.XiaomiCapability
 import com.eza.hyperglow.root.capability.XiaomiCapabilityReport
 import com.eza.hyperglow.root.capability.XiaomiProfileState
@@ -97,6 +100,26 @@ class XiaomiCapabilityStoreTest {
                     ),
                     profileState = XiaomiProfileState.AVAILABLE,
                     rawProbes = mapOf(XiaomiSymbolProbe.AOD_SURFACE_LIFECYCLE to true)
+                )
+            )
+        )
+        assertNotEquals(
+            capabilityReportSignature(base),
+            capabilityReportSignature(
+                base.copy(
+                    hookInstallOutcomes = mapOf(
+                        HookInstallTarget.AOD_POSITION to HookInstallOutcome.FAILED
+                    )
+                )
+            )
+        )
+        assertNotEquals(
+            capabilityReportSignature(base),
+            capabilityReportSignature(
+                base.copy(
+                    presentationStatus = SurfacePresentationStatus.fromMarkers(
+                        setOf("aod_surface_attached")
+                    )
                 )
             )
         )

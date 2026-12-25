@@ -214,6 +214,12 @@ This guarantee is enforced by both compilation and SystemUI validation.
   exit path — hide, detach, stale, disable, setting off — restores its exact prior visibility.
   Managed translation ownership stays off while suppressed and position callbacks pass through to
   Xiaomi untouched.
+- While the stock content is hidden HyperGlow owns burn-in, because Xiaomi's own movement no longer
+  reaches the visible content. The lyric canvas shifts by at most 8 px per axis on the configured
+  burn-in interval (30 seconds to 5 minutes, 1 minute by default), stays inside the canvas padding,
+  and starts each new scene one step further along the pattern. A still scene takes at most a
+  one-second draw lock per shift, and a dark panel takes none. It stops and recentres on hide,
+  detach, and disable.
 - `Canvas orientation` is gated behind the hide toggle. Portrait holds the normal full-screen
   portrait frame. Landscape holds the logical long-axis frame without registering the sensor. Auto
   follows the device: after the settle delay the canvas fades out, layout re-runs in the logical
@@ -273,6 +279,15 @@ This guarantee is enforced by both compilation and SystemUI validation.
   safe layout remains instead of moving early or disappearing. Waking
   before dim cancels back to the lockscreen source. Custom-image AOD retains its existing transition
   behavior.
+- Xiaomi full-screen AOD (`full_screen_aod_on`) has no second ownership phase. The dimmed keyguard is
+  the AOD there: Xiaomi keeps `keyguard_info_layer` visible, sets the `AODView` alpha to 0, and
+  removes its stock container. An AOD root whose own alpha is 0 or whose container is detached cannot
+  present, so the lockscreen renderer keeps the scene through the dim edge and the wake, and no
+  handoff starts. While the panel dozes it follows the AOD switches instead of the lockscreen ones,
+  ignores stock media-row visibility, never requests keep-screen-on, paces frames on the Handler, and
+  holds the bounded draw lock only for playing keepalive lyrics. AOD canvas settings (hide stock
+  clock, orientation, canvas position) do not apply. The condition is re-read per frame, because a
+  scheduled AOD can enter the mode on an existing root and Xiaomi replaces the root when it leaves.
 - Bright clock collision state is physical presentation state, not semantic lyric-linkage state. It
   remains active when playback is paused and the current projection is hidden but an authorized
   retained AOD snapshot is restored. `SNAPSHOT_NOT_VISIBLE`, disabled lockscreen lyrics, or another
@@ -361,7 +376,9 @@ This guarantee is enforced by both compilation and SystemUI validation.
   content capability and never gates lifetime policy. The next visible snapshot cancels the grace
   without replaying Xiaomi hide policy. Paused/non-playing state releases immediately. This prevents short
   producer/status gaps from turning AOD off mid-song. Projection stale retains an already-active
-  validated keepalive request; disconnect, explicit clear, pause, and grace expiry still release it.
+  validated keepalive request for the same 30-second grace, because a frozen app process goes stale
+  without ever disconnecting. Grace expiry also forgets the consumed wake identity, so lyrics that
+  return in the same song wake AOD once; disconnect, explicit clear, pause, and grace expiry still release it.
 - A null producer-state edge retains the one bounded timed document in app memory for the same
   30-second transport grace. A returning state reuses it while it is the same track URI and the
   durations agree within a second; producer id and generation skew is not a session change, because
@@ -371,6 +388,12 @@ This guarantee is enforced by both compilation and SystemUI validation.
 - SystemUI transport retention uses the same absolute edge and retires the frozen scene atomically
   at expiry. Keepalive heartbeats cannot restart a hidden grace, leave an expired scene positioned,
   or alternate Xiaomi stock and managed placement. A fresh visible projection may start normally.
+- Resuming the same song after a confirmed pause has turned AOD off wakes AOD once. The wake needs a
+  visible playing lyric and a dark, hidden, or detached AOD, is never dispatched while the screen is
+  interactive, and is limited to one accepted wake per 30 seconds. A resume inside that window
+  leaves AOD dark until the next pause and resume or the next song: neither the detached retry nor the
+  hide-race recovery may grant it, and a bridge reconnect does not reset the window. A resume that
+  finds AOD still lit outside the window keeps both recovery paths, because the hide may follow it.
 - Detached-surface recovery is one-shot per wake identity. If Xiaomi tears AOD down again during the
   same song phase, heartbeats do not repeatedly wake, attach, and reposition it; a new song or timed-
   document wake identity may make one fresh recovery attempt.

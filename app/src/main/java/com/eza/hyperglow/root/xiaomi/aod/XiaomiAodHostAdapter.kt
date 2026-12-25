@@ -6,7 +6,6 @@ import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
-import android.widget.FrameLayout
 import com.eza.hyperglow.customization.CompiledSurfaceProfile
 import com.eza.hyperglow.root.aod.AodDrawWakePulseResult
 import com.eza.hyperglow.root.aod.AodDrawWakeReleaseMode
@@ -29,7 +28,9 @@ import com.eza.hyperglow.root.capability.XiaomiCapability
 import com.eza.hyperglow.root.platform.HostCapabilityRegistry
 import com.eza.hyperglow.root.platform.HookLogger
 import com.eza.hyperglow.root.platform.SurfaceEvidence
+import com.eza.hyperglow.root.platform.preDrawRegistration
 import com.eza.hyperglow.root.platform.readHierarchyField
+import com.eza.hyperglow.root.platform.unregisterFrom
 import com.eza.hyperglow.root.projection.LyricSnapshot
 import com.eza.hyperglow.root.projection.shouldRequestAodWake
 import com.eza.hyperglow.root.render.CanvasCadenceDriver
@@ -44,7 +45,9 @@ import com.eza.hyperglow.root.xiaomi.model.aodSceneSafeCanvas
 import com.eza.hyperglow.root.xiaomi.model.aodStockClockReserve
 import com.eza.hyperglow.root.xiaomi.model.brightLinkageClockBounds
 import com.eza.hyperglow.root.xiaomi.model.createXiaomiCadenceDriver
+import com.eza.hyperglow.root.xiaomi.model.isAodRootPresentable
 import com.eza.hyperglow.root.xiaomi.model.managedAodPatternRepeats
+import com.eza.hyperglow.root.xiaomi.model.pulseHostDrawWakeLock
 import com.eza.hyperglow.root.xiaomi.model.resolveRenderedAodSceneZone
 import com.eza.hyperglow.root.xiaomi.model.resolvedAodClockBounds
 import com.eza.hyperglow.root.xiaomi.model.selectPhysicalAodClockBounds
@@ -92,7 +95,7 @@ internal object XiaomiAodHostAdapter : AodHostAdapter, LinkageSurface {
     )
 
     private var rootRef = WeakReference<ViewGroup>(null)
-    private var burnInContainerRef = WeakReference<FrameLayout>(null)
+    private var burnInContainerRef = WeakReference<ViewGroup>(null)
     private var callbacks: AodHostCallbacks? = null
     private var attachmentGeneration = 0L
 
@@ -124,7 +127,6 @@ internal object XiaomiAodHostAdapter : AodHostAdapter, LinkageSurface {
     @Volatile
     private var stockContentHiddenByModule = false
     private var hiddenStockContainer: HiddenStockContent? = null
-    private var stockSuppressionHoldAttached = false
 
     private var sceneZone = AodSceneZone.STOCK
     private var controlledClockTop: Int? = null
@@ -148,6 +150,8 @@ internal object XiaomiAodHostAdapter : AodHostAdapter, LinkageSurface {
     private var stockMotionAlphaTo = 1f
 
     private var drawWakeRenewalActive = false
+    /** The host lock is there but unusable on this AOD build, so the bounded system lease serves. */
+    private var hostWakeLockRejected = false
     private var managedPositionRetryCount = 0
     private var managedPositionUnavailable = false
 
@@ -155,6 +159,7 @@ internal object XiaomiAodHostAdapter : AodHostAdapter, LinkageSurface {
         reassertStockSuppression()
         true
     }
+    private val stockSuppressionHoldRegistration = preDrawRegistration(stockSuppressionHold)
 
     private val containerLayoutListener = View.OnLayoutChangeListener {
         _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
@@ -172,6 +177,10 @@ internal object XiaomiAodHostAdapter : AodHostAdapter, LinkageSurface {
             LinkageTransitionCoordinator.onAodDisplayState(state)
             AodPowerCoordinator.onAodDisplayState(state)
         }
+        LinkageTransitionCoordinator.onAodPresentabilityChanged()
+        // Every lockscreen lyric frame lands here in full-screen AOD; none of the geometry below is
+        // used while this surface cannot present.
+        if (!canPresent()) return@OnPreDrawListener true
         val hasContainerChildren = burnInContainer != null && burnInContainer.childCount > 0
         if (!hasContainerChildren &&
             !HostCapabilityRegistry.hasCapability(XiaomiCapability.LINKAGE_GEOMETRY) &&
@@ -204,6 +213,10 @@ internal object XiaomiAodHostAdapter : AodHostAdapter, LinkageSurface {
         }
         true
     }
+
+    // Registered on the root, not the stock container: full-screen AOD detaches the container, and
+    // a listener added through a detached view never runs.
+    private val clockGeometryRegistration = preDrawRegistration(clockGeometryPreDrawListener)
 
     private val geometryUpdate = Runnable {
         val update = positionUpdates.drain(attachmentGeneration) ?: return@Runnable
@@ -330,7 +343,7 @@ internal object XiaomiAodHostAdapter : AodHostAdapter, LinkageSurface {
         HostCapabilityRegistry.hasCapability(XiaomiCapability.VIDEO_DEPTH)
 
     override fun canAttach(root: ViewGroup): Boolean {
-        val container = readHierarchyField(root, TABLE_MODE_CONTAINER_FIELD) as? FrameLayout
+        val container = readHierarchyField(root, TABLE_MODE_CONTAINER_FIELD) as? ViewGroup
         if (container == null) {
             HookLogger.w(TAG, "$TABLE_MODE_CONTAINER_FIELD unavailable; surface disabled")
             SurfaceEvidence.once("aod_surface_disabled_container")
@@ -375,7 +388,7 @@ internal object XiaomiAodHostAdapter : AodHostAdapter, LinkageSurface {
         generation: Long,
         callbacks: AodHostCallbacks
     ) {
-        val burnInContainer = readHierarchyField(root, TABLE_MODE_CONTAINER_FIELD) as? FrameLayout
+        val burnInContainer = readHierarchyField(root, TABLE_MODE_CONTAINER_FIELD) as? ViewGroup
         this.attachmentGeneration = generation
         this.rootRef = WeakReference(root)
         this.burnInContainerRef = WeakReference(burnInContainer)
@@ -383,7 +396,7 @@ internal object XiaomiAodHostAdapter : AodHostAdapter, LinkageSurface {
         this.lastObservedDisplayState = root.display?.state ?: -1
         AodPositionHook.observeAodRoot(root)
         burnInContainer?.addOnLayoutChangeListener(containerLayoutListener)
-        burnInContainer?.viewTreeObserver?.addOnPreDrawListener(clockGeometryPreDrawListener)
+        clockGeometryRegistration.register(root.viewTreeObserver)
         LinkageTransitionCoordinator.registerSurface(this)
         AodPowerCoordinator.onSurfaceAttached()
         LinkageTransitionCoordinator.onAodSurfaceMode(AodPositionHook.isLinkageMode())
@@ -417,8 +430,7 @@ internal object XiaomiAodHostAdapter : AodHostAdapter, LinkageSurface {
         AodPowerCoordinator.onSurfaceDetached()
         LinkageTransitionCoordinator.unregisterSurface(this)
         burnInContainerRef.get()?.removeOnLayoutChangeListener(containerLayoutListener)
-        burnInContainerRef.get()?.viewTreeObserver?.takeIf { it.isAlive }
-            ?.removeOnPreDrawListener(clockGeometryPreDrawListener)
+        clockGeometryRegistration.unregisterFrom(root)
         rootRef.clear()
         burnInContainerRef.clear()
         callbacks = null
@@ -431,6 +443,7 @@ internal object XiaomiAodHostAdapter : AodHostAdapter, LinkageSurface {
         lastClockGeometryAuthority = null
         lastDrawWakePulseResult = null
         lastDrawWakeRuntimeClass = ""
+        hostWakeLockRejected = false
         sceneZone = AodSceneZone.STOCK
         controlledClockTop = null
         controlledClockBottom = null
@@ -491,12 +504,18 @@ internal object XiaomiAodHostAdapter : AodHostAdapter, LinkageSurface {
 
     override fun onHideCompleted(root: ViewGroup?, wasVisible: Boolean, pulse: Boolean) {
         if (!wasVisible || !isSceneActive() || root == null) return
-        val hasHostWakeLock = readHierarchyField(root, HOST_WAKE_LOCK_FIELD) != null
+        val hasHostWakeLock = hostWakeLock(root) != null
         if (pulse) {
             pulseDrawWakeLock(root, if (hasHostWakeLock) DRAW_WAKE_LOCK_MS else DRAW_WAKE_SETTLE_MS)
         } else if (!hasHostWakeLock) {
             fallbackDrawWakeLease.pulseSettle(root)
         }
+    }
+
+    override fun presentStaticFrame(root: ViewGroup) {
+        // Xiaomi's own one-shot AOD redraws hold the panel for a second. The host lock is not used
+        // because this adapter always gives it the full renewal timeout.
+        if (!drawWakeRenewalActive) fallbackDrawWakeLease.pulse(root, STATIC_FRAME_WAKE_MS)
     }
 
     override fun isStockContentHidden(): Boolean = stockContentHiddenByModule
@@ -808,7 +827,7 @@ internal object XiaomiAodHostAdapter : AodHostAdapter, LinkageSurface {
                 effectivelyVisible = effectivelyVisible
             )
         ) return
-        val hasHostWakeLock = readHierarchyField(root, HOST_WAKE_LOCK_FIELD) != null
+        val hasHostWakeLock = hostWakeLock(root) != null
         if (!hasHostWakeLock &&
             fallbackDrawWakeLease.shouldSkipRedundantPulse(
                 wakeRequired = wakeRequired,
@@ -833,6 +852,16 @@ internal object XiaomiAodHostAdapter : AodHostAdapter, LinkageSurface {
     }
 
     // ---- LinkageSurface ----
+
+    override fun canPresent(): Boolean {
+        val root = rootRef.get() ?: return true
+        // Teardown detaches the root before the posted cleanup runs; that is not full-screen AOD.
+        if (!root.isAttachedToWindow) return true
+        return isAodRootPresentable(
+            rootAlpha = root.alpha,
+            stockContainerAttached = burnInContainerRef.get()?.isAttachedToWindow == true
+        )
+    }
 
     override fun transitionRectInWindow(): TransitionRect? =
         if (awaitingInitialManagedLinkageGeometry()) null
@@ -951,17 +980,12 @@ internal object XiaomiAodHostAdapter : AodHostAdapter, LinkageSurface {
     }
 
     private fun setStockSuppressionHold(active: Boolean) {
-        if (active == stockSuppressionHoldAttached) return
-        val observer = rootRef.get()?.viewTreeObserver
+        if (active == stockSuppressionHoldRegistration.isRegistered) return
+        val root = rootRef.get()
         if (active) {
-            if (observer == null || !observer.isAlive) return
-            observer.addOnPreDrawListener(stockSuppressionHold)
-            stockSuppressionHoldAttached = true
+            stockSuppressionHoldRegistration.register(root?.viewTreeObserver)
         } else {
-            if (observer != null && observer.isAlive) {
-                observer.removeOnPreDrawListener(stockSuppressionHold)
-            }
-            stockSuppressionHoldAttached = false
+            stockSuppressionHoldRegistration.unregisterFrom(root)
         }
     }
 
@@ -1085,32 +1109,17 @@ internal object XiaomiAodHostAdapter : AodHostAdapter, LinkageSurface {
         mainHandler.postDelayed(drawWakeRenewal, DRAW_WAKE_RENEW_INTERVAL_MS)
     }
 
+    private fun hostWakeLock(root: ViewGroup): Any? =
+        if (hostWakeLockRejected) null else readHierarchyField(root, HOST_WAKE_LOCK_FIELD)
+
     private fun pulseDrawWakeLock(root: ViewGroup, timeoutMs: Long = DRAW_WAKE_LOCK_MS) {
-        val wakeLock = readHierarchyField(root, HOST_WAKE_LOCK_FIELD)
+        val wakeLock = hostWakeLock(root)
         if (wakeLock != null) {
-            val runtimeClass = wakeLock.javaClass.name
-            val setMaximum = try {
-                wakeLock.javaClass.getMethod("setMaxAcquireTime", Long::class.javaPrimitiveType)
-            } catch (_: Exception) {
-                null
-            }
-            val acquire = try {
-                wakeLock.javaClass.getMethod("acquire", String::class.java)
-            } catch (_: Exception) {
-                null
-            }
-            if (setMaximum == null || acquire == null) {
-                reportDrawWakePulse(AodDrawWakePulseResult.MISSING_METHOD, runtimeClass)
-                return
-            }
-            try {
-                setMaximum.invoke(wakeLock, DRAW_WAKE_LOCK_MS)
-                acquire.invoke(wakeLock, "HyperGlowUpdate")
-                reportDrawWakePulse(AodDrawWakePulseResult.SUCCESS, runtimeClass)
-            } catch (error: Exception) {
-                reportDrawWakePulse(AodDrawWakePulseResult.INVOCATION_FAILED, runtimeClass, error)
-            }
-            return
+            val attempt = pulseHostDrawWakeLock(wakeLock, DRAW_WAKE_LOCK_MS)
+            reportDrawWakePulse(attempt.result, wakeLock.javaClass.name, attempt.error)
+            if (attempt.result == AodDrawWakePulseResult.SUCCESS) return
+            // Without a draw lock the panel stays in DOZE_SUSPEND and shows none of our frames.
+            hostWakeLockRejected = true
         }
         fallbackDrawWakeLease.pulse(root, timeoutMs)
     }
@@ -1173,6 +1182,7 @@ internal object XiaomiAodHostAdapter : AodHostAdapter, LinkageSurface {
     private const val DRAW_WAKE_LOCK_MS = SystemDrawWakeLease.DRAW_WAKE_LOCK_MS
     private const val DRAW_WAKE_RENEW_INTERVAL_MS = SystemDrawWakeLease.DRAW_WAKE_RENEW_INTERVAL_MS
     private const val DRAW_WAKE_SETTLE_MS = SystemDrawWakeLease.DRAW_WAKE_SETTLE_MS
+    private const val STATIC_FRAME_WAKE_MS = 1_000L
     private const val POST_HANDOFF_EARLY_MS = 1_000L
     private const val POST_HANDOFF_LATE_MS = 7_000L
     private const val AOD_ANIMATION_FRAME_MS = 16L

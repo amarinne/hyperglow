@@ -6,6 +6,9 @@ import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import com.eza.hyperglow.root.aod.AodRenderedClockBounds
+import com.eza.hyperglow.root.capability.HookInstallOutcome
+import com.eza.hyperglow.root.capability.HookInstallTarget
+import com.eza.hyperglow.root.platform.HostCapabilityRegistry
 import com.eza.hyperglow.root.platform.HookLogger
 import com.eza.hyperglow.root.platform.HookRegistry
 import com.eza.hyperglow.root.platform.hierarchyField
@@ -111,6 +114,10 @@ internal object AodPositionHook {
         if (!hookedClassLoaders.add(classLoader)) return
         HookRegistry.hook(module, FEATURE_ID, update, PositionHooker)
         HookRegistry.hook(module, FEATURE_ID, updatePosition, PositionCompletionHooker)
+        HostCapabilityRegistry.recordHookInstall(
+            HookInstallTarget.AOD_POSITION,
+            HookInstallOutcome.INSTALLED
+        )
         HookLogger.i(TAG, "AOD position hook installed loader=${loaderTag(classLoader)}")
     }
 
@@ -122,6 +129,10 @@ internal object AodPositionHook {
      * missing instead of leaving a silently inert position path.
      */
     private fun missingSeam(classLoader: ClassLoader, seam: String) {
+        HostCapabilityRegistry.recordHookInstall(
+            HookInstallTarget.AOD_POSITION,
+            HookInstallOutcome.FAILED
+        )
         if (!loggedMissingSeams.add("$seam@${System.identityHashCode(classLoader)}")) return
         HookLogger.w(TAG, "AOD position hook seam unresolved $seam loader=${loaderTag(classLoader)}")
     }

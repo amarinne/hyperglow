@@ -7,9 +7,11 @@ import android.os.SystemClock
 import android.view.View
 import android.view.animation.PathInterpolator
 import com.eza.hyperglow.customization.SceneCompiler
+import com.eza.hyperglow.root.capability.FULL_SCREEN_AOD_YIELDED
 import com.eza.hyperglow.root.capability.XiaomiCapability
 import com.eza.hyperglow.root.platform.HostCapabilityRegistry
 import com.eza.hyperglow.root.platform.HookLogger
+import com.eza.hyperglow.root.platform.SurfaceEvidence
 import com.eza.hyperglow.root.projection.LyricSnapshot
 import com.eza.hyperglow.root.projection.SystemUiLyricProjectionRuntime
 import com.eza.hyperglow.root.surface.LyricSurfaceKind
@@ -23,6 +25,7 @@ import com.eza.hyperglow.root.xiaomi.model.TransitionTransform
 import com.eza.hyperglow.root.xiaomi.model.isDimmedAodDisplayState
 import com.eza.hyperglow.root.xiaomi.model.linkageStartBlockReason
 import com.eza.hyperglow.root.xiaomi.model.shouldAwaitAodDimOwnership
+import com.eza.hyperglow.root.xiaomi.model.shouldDelegateDozeToLockscreen
 import com.eza.hyperglow.root.xiaomi.model.transitionTransform
 import java.util.EnumMap
 
@@ -53,6 +56,12 @@ internal interface LinkageSurface {
     fun hideForFailedTransition()
 
     fun applyTransitionSnapshot(snapshot: LyricSnapshot)
+
+    /** False while the host view holding this surface cannot reach the panel. */
+    fun canPresent(): Boolean = true
+
+    /** The keyguard is the AOD: this surface keeps rendering through doze under AOD settings. */
+    fun onDozeDelegationChanged(active: Boolean) = Unit
 }
 
 internal object LinkageTransitionCoordinator {
@@ -72,11 +81,22 @@ internal object LinkageTransitionCoordinator {
     private var targetWaitLoggedToken = -1L
     private var awaitingAodDimOwnership = false
     private var lastAodDisplayState = -1
+    private var aodYielded = false
+    private var dozeDelegated = false
     private val timeout = Runnable { onTimeout(timeoutToken) }
 
     fun registerSurface(surface: LinkageSurface) = onMain {
         surfaces[surface.linkageSurfaceKind] = surface
         surface.resetTransition()
+        if (surface.linkageSurfaceKind == LyricSurfaceKind.AOD) {
+            aodYielded = false
+            if (!surface.canPresent()) {
+                yieldAodToLockscreen("registered")
+                return@onMain
+            }
+        } else {
+            surface.onDozeDelegationChanged(dozeDelegated)
+        }
         stateMachine.attach(surface.linkageSurfaceKind)
         publishAuthority()
         HookLogger.i(
@@ -106,6 +126,10 @@ internal object LinkageTransitionCoordinator {
         val wasTransitionActive = isTransitionActive()
         surfaces.remove(surface.linkageSurfaceKind)
         stateMachine.detach(surface.linkageSurfaceKind)
+        if (surface.linkageSurfaceKind == LyricSurfaceKind.AOD) {
+            aodYielded = false
+            updateDozeDelegation()
+        }
         surface.setSceneRole(LinkageSceneRole.INACTIVE)
         publishAuthority()
         surface.resetTransition()
@@ -165,8 +189,65 @@ internal object LinkageTransitionCoordinator {
         )
     }
 
+    /** Full-screen AOD can start or end while the same AOD root stays attached. */
+    fun onAodPresentabilityChanged() = onMain {
+        val aod = surfaces[LyricSurfaceKind.AOD] ?: return@onMain
+        val canPresent = aod.canPresent()
+        if (canPresent != aodYielded) return@onMain
+        if (!canPresent) {
+            yieldAodToLockscreen("root-hidden")
+            return@onMain
+        }
+        aodYielded = false
+        aod.resetTransition()
+        stateMachine.attach(LyricSurfaceKind.AOD)
+        publishAuthority()
+        updateDozeDelegation()
+        applyCachedSnapshot()
+        HookLogger.i(TAG, "AOD surface presentable again state=${stateMachine.state}")
+    }
+
+    /**
+     * Leaves the scene with the lockscreen surface. Handing it to an AOD root nothing can be seen
+     * through hid the only visible lyrics as soon as the panel dimmed, about six seconds after lock.
+     */
+    private fun yieldAodToLockscreen(reason: String) {
+        val wasTransitionActive = isTransitionActive()
+        aodYielded = true
+        stateMachine.yieldAod()
+        // Unconditional: a handoff that already timed out left its target latched as failed-hidden.
+        surfaces.values.forEach(LinkageSurface::resetTransition)
+        if (wasTransitionActive) {
+            surfaces.values.forEach { it.setHandoffActive(false) }
+            freeze.clear()
+            clearTransition()
+        }
+        publishAuthority()
+        updateDozeDelegation()
+        applyCachedSnapshot()
+        HookLogger.i(
+            TAG,
+            "AOD root cannot present; lockscreen keeps lyrics reason=$reason " +
+                "state=${stateMachine.state} attached=${surfaces.keys}"
+        )
+        SurfaceEvidence.once(FULL_SCREEN_AOD_YIELDED)
+    }
+
+    private fun updateDozeDelegation() {
+        val active = shouldDelegateDozeToLockscreen(aodYielded, lastAodDisplayState)
+        if (active == dozeDelegated) return
+        dozeDelegated = active
+        surfaces[LyricSurfaceKind.LOCKSCREEN]?.onDozeDelegationChanged(active)
+    }
+
+    private fun applyCachedSnapshot() {
+        val snapshot = SystemUiLyricProjectionRuntime.projection.cachedSnapshot() ?: return
+        surfaces.values.forEach { it.applyTransitionSnapshot(snapshot) }
+    }
+
     fun onAodDisplayState(state: Int) = onMain {
         lastAodDisplayState = state
+        updateDozeDelegation()
         if (!isDimmedAodDisplayState(state)) return@onMain
         grantAodDimOwnership(activeToken, "display-state-$state")
     }
@@ -192,6 +273,8 @@ internal object LinkageTransitionCoordinator {
     }
 
     fun onLinkage(toLockscreen: Boolean) = onMain {
+        // The lockscreen surface already owns both ends of a full-screen AOD transition.
+        if (aodYielded) return@onMain
         val currentState = stateMachine.state
         if (toLockscreen && currentState == LinkageTransitionState.TO_AOD &&
             awaitingAodDimOwnership
@@ -328,13 +411,7 @@ internal object LinkageTransitionCoordinator {
         val latest = freeze.settle(SystemUiLyricProjectionRuntime.projection.cachedSnapshot())
         latest?.let { snapshot -> surfaces.values.forEach { it.applyTransitionSnapshot(snapshot) } }
         surfaces.values.forEach { it.setHandoffActive(false) }
-        activeToken = -1L
-        animationStartedToken = -1L
-        targetKind = null
-        sourceRect = null
-        activeDurationMs = DEFAULT_DURATION_MS
-        targetWaitLoggedToken = -1L
-        awaitingAodDimOwnership = false
+        clearTransition()
     }
 
     private fun finishWithoutTarget(token: Long) {
@@ -348,13 +425,7 @@ internal object LinkageTransitionCoordinator {
         failedTarget?.let { surfaces[it]?.hideForFailedTransition() }
         surfaces.values.forEach { it.setHandoffActive(false) }
         freeze.clear()
-        activeToken = -1L
-        animationStartedToken = -1L
-        targetKind = null
-        sourceRect = null
-        activeDurationMs = DEFAULT_DURATION_MS
-        targetWaitLoggedToken = -1L
-        awaitingAodDimOwnership = false
+        clearTransition()
     }
 
     private fun cancelBrightForwardTransition() {
@@ -367,12 +438,18 @@ internal object LinkageTransitionCoordinator {
         surfaces.values.forEach(LinkageSurface::resetTransition)
         surfaces.values.forEach { it.setHandoffActive(false) }
         freeze.clear()
+        clearTransition()
+    }
+
+    private fun clearTransition() {
+        mainHandler.removeCallbacks(timeout)
         activeToken = -1L
         animationStartedToken = -1L
         targetKind = null
         sourceRect = null
         activeDurationMs = DEFAULT_DURATION_MS
         targetWaitLoggedToken = -1L
+        awaitingAodDimOwnership = false
     }
 
     private fun scheduleTargetTimeout(token: Long) {

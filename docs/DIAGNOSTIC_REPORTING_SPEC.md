@@ -64,6 +64,8 @@ All accepted report data is retained indefinitely until a maintainer manually de
   `versionCode`. Package presence proves installation only. Guided root capture also records
   separate Spicy EX module, Spotify scope, and HyperGlow publishing configuration statuses;
 - capability protocol/age, effective profile state, raw symbol probes, resolved capabilities;
+- hook install outcomes (`installed` or `failed`, one per fixed hook family) and which lyric surfaces
+  attached and drew a first frame since SystemUI started, as fixed marker names;
 - configured surface flags, callback presence, and privacy-safe Spotify producer status/age;
 - capture outcome, root status, command failures, and truncation flags.
 - bounded setup state and failure keys for root, SystemUI hook/report, profile support, Spotify
@@ -161,7 +163,9 @@ payload data.
 ## Compatibility status
 
 Capability protocol v2 carries report time, effective profile state, experimental state, raw symbol
-probes, and resolved capabilities. The app accepts v1 while app and SystemUI processes transition.
+probes, resolved capabilities, and the optional hook outcomes and presentation markers. A family that
+reported `failed` removes its capability even when its symbols resolved. A later success replaces a
+failure, never the reverse, because hooks install per class loader. The app accepts v1 while app and SystemUI processes transition.
 
 Runtime status is one of:
 

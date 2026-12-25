@@ -151,6 +151,14 @@ ends.
   Xiaomi lifetime suppression through the existing intent path instead of a second timer. The
   deadline spans continuous eligible Spotify playback and is not reset by track/document/heartbeat
   updates. Lockscreen-only playback cannot suppress `smartHide()` or `hideDoze()`.
+- Full-screen AOD hosts yield the scene: `XiaomiAodHostAdapter.canPresent()` reads the AOD root's own
+  alpha and container attachment, `LinkageTransitionCoordinator` leaves the lockscreen surface
+  authoritative while it is false, and that surface takes a `SystemDrawWakeLease` and Handler pacing
+  while the panel dozes. The bootstrap marker is `aod_surface_disabled_full_screen`.
+- If `AODView.mWakeLock` exists but lacks the expected methods or rejects the call, the adapter uses
+  the bounded `SystemDrawWakeLease` for the rest of the attachment.
+- Window-scoped listeners go through `WindowListenerRegistration`. The AOD root lives in the
+  notification-shade window, and a detached view no longer resolves that window's observer.
 - AOD brightness support observes Xiaomi's exact doze state and raw brightness request. While the
   validated lifetime guard is active in `DOZE_AOD`, a low nonzero request is clamped to Xiaomi's
   reflective `CommonUtils.BRIGHTNESS_ON` value. Zero, off, invalid, already-readable, paused,
@@ -276,8 +284,9 @@ visible lyric row, mirrored for RTL lyrics. Word/syllable timing remains unchang
   retained scene and managed placement together; hidden keepalive traffic cannot extend that edge.
   Detached AOD recovery is bounded to one retry per wake identity so OEM teardown cannot become an
   attach/position loop; a new content-phase identity re-arms one attempt.
-- Lockscreen lyrics require explicit opt-in and hide for unsupported/custom themes, secondary
-  displays, bouncer/auth entry, stale state, or insufficient safe geometry.
+- Lockscreen lyrics require explicit opt-in and hide for unsupported hosts, secondary
+  displays, bouncer/auth entry, stale state, or insufficient safe geometry (custom lockscreen themes
+  are allowed, bounded by clock/notification geometry and safe usable area).
 - While visible playback is active, including loading/no-lyrics fallback, a 4-second bounded heartbeat
   refreshes snapshot freshness.
   On Xiaomi hosts with `AOD_LIFETIME_GUARD`, it pulses Xiaomi's AOD draw wake lock for 5.5 seconds

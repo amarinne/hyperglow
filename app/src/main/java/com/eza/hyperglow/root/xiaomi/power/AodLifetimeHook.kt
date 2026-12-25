@@ -2,6 +2,9 @@ package com.eza.hyperglow.root.xiaomi.power
 
 import android.os.Handler
 import android.os.Looper
+import com.eza.hyperglow.root.capability.HookInstallOutcome
+import com.eza.hyperglow.root.capability.HookInstallTarget
+import com.eza.hyperglow.root.platform.HostCapabilityRegistry
 import com.eza.hyperglow.root.platform.HookLogger
 import com.eza.hyperglow.root.platform.HookRegistry
 import com.eza.hyperglow.root.symbols.SymbolRequest
@@ -30,17 +33,27 @@ object AodLifetimeHook {
             constructor.isAccessible = true
             HookRegistry.hook(module, FEATURE_ID, constructor, ControllerConstructorHooker)
         }
+        var hookedPolicyMethods = 0
         for (methodName in POLICY_HIDE_METHODS) {
             val method = SymbolResolver.resolveMethod(
                 classLoader, FEATURE_ID, SymbolRequest.method(CONTROLLER_CLASS, methodName)
             ) ?: continue
             HookRegistry.hook(module, FEATURE_ID, method, PolicyHideHooker(method))
+            hookedPolicyMethods++
         }
+        HostCapabilityRegistry.recordHookInstall(
+            HookInstallTarget.AOD_LIFETIME,
+            if (hookedPolicyMethods == POLICY_HIDE_METHODS.size) {
+                HookInstallOutcome.INSTALLED
+            } else {
+                HookInstallOutcome.FAILED
+            }
+        )
         installVisibilityTelemetry(module, classLoader)
         HookLogger.i(
             TAG,
             "AOD lifetime hooks installed constructors=${controllerClass.declaredConstructors.size} " +
-                "policyMethods=${POLICY_HIDE_METHODS.size}"
+                "policyMethods=$hookedPolicyMethods/${POLICY_HIDE_METHODS.size}"
         )
     }
 
@@ -82,7 +95,11 @@ object AodLifetimeHook {
             // pre-dates the constructor hook. Adopted on both edges, not only on hide, so a host
             // captured while AOD comes up is the same reference that serves a later wake.
             AodWakeBroker.adoptHost(chain.thisObject, "set_aod_visibility")
-            val hidden = chain.args.firstOrNull() as? Boolean == false
+            val visibleArg = chain.args.firstOrNull() as? Boolean
+            if (visibleArg != null) {
+                AodPowerCoordinator.onAodHostVisibility(visibleArg)
+            }
+            val hidden = visibleArg == false
             if (hidden) {
                 HookLogger.i(
                     TAG,

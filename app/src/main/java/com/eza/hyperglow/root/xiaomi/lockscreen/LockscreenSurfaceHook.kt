@@ -2,6 +2,9 @@ package com.eza.hyperglow.root.xiaomi.lockscreen
 
 import android.view.View
 import android.view.ViewGroup
+import com.eza.hyperglow.root.capability.HookInstallOutcome
+import com.eza.hyperglow.root.capability.HookInstallTarget
+import com.eza.hyperglow.root.platform.HostCapabilityRegistry
 import com.eza.hyperglow.root.platform.HookLogger
 import com.eza.hyperglow.root.platform.HookRegistry
 import com.eza.hyperglow.root.platform.loaderTag
@@ -41,6 +44,14 @@ internal object LockscreenSurfaceHook {
         if (removeViews == null) missingSeam(classLoader, "$SECTION_CLASS#removeViews")
         bindData?.let { HookRegistry.hook(module, FEATURE_ID, it, BindHooker) }
         removeViews?.let { HookRegistry.hook(module, FEATURE_ID, it, RemoveHooker) }
+        HostCapabilityRegistry.recordHookInstall(
+            HookInstallTarget.LOCKSCREEN_SURFACE,
+            if (bindData != null && removeViews != null) {
+                HookInstallOutcome.INSTALLED
+            } else {
+                HookInstallOutcome.FAILED
+            }
+        )
         hookOptional(module, classLoader, controllerClass, "onViewAttachedToWindow", AttachedHooker, View::class.java)
         hookOptional(module, classLoader, controllerClass, "onViewDetachedFromWindow", DetachedHooker, View::class.java)
         hookOptional(module, classLoader, controllerClass, "updateKeyguardElementsVisibility", RefreshHooker)

@@ -520,9 +520,9 @@ class LockscreenSurfaceControllerTest {
         )
 
         assertTrue(shouldShowLockscreen(allowed))
+        assertTrue(shouldShowLockscreen(allowed.copy(defaultTheme = false)))
         assertFalse(shouldShowLockscreen(allowed.copy(featureEnabled = false)))
         assertFalse(shouldShowLockscreen(allowed.copy(supported = false)))
-        assertFalse(shouldShowLockscreen(allowed.copy(defaultTheme = false)))
         assertFalse(shouldShowLockscreen(allowed.copy(primaryDisplay = false)))
         assertFalse(shouldShowLockscreen(allowed.copy(keyguardShowing = false)))
         assertFalse(shouldShowLockscreen(allowed.copy(bouncerShowing = true)))
@@ -755,5 +755,42 @@ class LockscreenSurfaceControllerTest {
         assertFalse(shouldReuseLockscreenHost(host, Any(), true))
         assertFalse(shouldReuseLockscreenHost(host, host, false))
         assertEquals(0, LOCKSCREEN_INSERTION_INDEX)
+    }
+
+    @Test
+    fun fullScreenAodFollowsTheAodSwitchInsteadOfTheLockscreenSwitch() {
+        val aodOnly = com.eza.hyperglow.root.projection.LyricSnapshot(
+            visible = true,
+            playbackActive = true,
+            updatedAtElapsedMs = 1_000L,
+            aodEnabled = true,
+            lockscreenEnabled = false,
+            original = "line"
+        )
+        val lockscreenOnly = aodOnly.copy(aodEnabled = false, lockscreenEnabled = true)
+
+        assertFalse(shouldRenderLockscreenSnapshot(aodOnly, true, false, 2_000L))
+        assertTrue(shouldRenderLockscreenSnapshot(aodOnly, true, false, 2_000L, dozeDelegated = true))
+        assertTrue(shouldRenderLockscreenSnapshot(lockscreenOnly, true, false, 2_000L))
+        assertFalse(
+            shouldRenderLockscreenSnapshot(lockscreenOnly, true, false, 2_000L, dozeDelegated = true)
+        )
+    }
+
+    @Test
+    fun dozeDrawLeaseIsHeldOnlyForPlayingKeepaliveLyricsInFullScreenAod() {
+        assertTrue(shouldHoldDozeDrawLease(true, true, true, true))
+        assertFalse(shouldHoldDozeDrawLease(false, true, true, true))
+        assertFalse(shouldHoldDozeDrawLease(true, false, true, true))
+        assertFalse(shouldHoldDozeDrawLease(true, true, false, true))
+        assertFalse(shouldHoldDozeDrawLease(true, true, true, false))
+    }
+
+    @Test
+    fun dozingCardAppearsAtOnceInsteadOfFadingFromZero() {
+        assertTrue(shouldAnimateLockscreenReveal(false, false, dozeDelegated = false))
+        assertFalse(shouldAnimateLockscreenReveal(false, false, dozeDelegated = true))
+        assertFalse(shouldAnimateLockscreenReveal(true, false, dozeDelegated = false))
+        assertFalse(shouldAnimateLockscreenReveal(false, true, dozeDelegated = false))
     }
 }

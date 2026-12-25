@@ -189,7 +189,8 @@ internal class AodLyricCanvasView(
     private val verticalSweepShaders = SparseArray<LinearGradient>(4)
     private val sweepMatrix = Matrix()
     private var currentRenderStyle = captureRenderStyle()
-    private val firstFrameEvidenceKey = "lyrics_first_frame_" + surfaceKind.name.lowercase()
+    private val surfaceFirstFrameEvidenceKey = "lyrics_first_frame_" + surfaceKind.name.lowercase()
+    private var firstFrameEvidenceKey = surfaceFirstFrameEvidenceKey
     private var contentBoundsChangedListener: (() -> Unit)? = null
     private var cadenceStateChangedListener: (() -> Unit)? = null
     private val typefaceCache = HashMap<TypefaceKey, Typeface>(3)
@@ -370,6 +371,18 @@ internal class AodLyricCanvasView(
     }
 
     fun isCadenceActive(): Boolean = cadenceGate.isActive
+
+    /** Names the frames this canvas draws for another surface; null restores its own. */
+    fun setFirstFrameEvidenceKey(key: String?) {
+        firstFrameEvidenceKey = key ?: surfaceFirstFrameEvidenceKey
+    }
+
+    /** Re-arms the cadence so a driver that changed pacing takes effect immediately. */
+    fun restartCadence() {
+        if (!cadenceGate.isActive) return syncCadence()
+        cancelScheduledFrames()
+        scheduleFrame(0L)
+    }
 
     fun setCadenceStateChangedListener(listener: (() -> Unit)?) {
         cadenceStateChangedListener = listener

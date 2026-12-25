@@ -20,9 +20,12 @@ import com.eza.hyperglow.root.aod.didLayoutBoundsChange
 import com.eza.hyperglow.root.aod.stockBottomInRoot
 import com.eza.hyperglow.root.aod.usableAodClockBounds
 import com.eza.hyperglow.root.capability.XiaomiCapability
-import com.eza.hyperglow.root.platform.HostCapabilityRegistry
 import com.eza.hyperglow.root.platform.HookLogger
+import com.eza.hyperglow.root.platform.HostCapabilityRegistry
 import com.eza.hyperglow.root.platform.SurfaceEvidence
+import com.eza.hyperglow.root.platform.globalLayoutRegistration
+import com.eza.hyperglow.root.platform.preDrawRegistration
+import com.eza.hyperglow.root.platform.unregisterFrom
 import com.eza.hyperglow.root.projection.LyricSnapshot
 import com.eza.hyperglow.root.projection.shouldRequestAodWake
 import com.eza.hyperglow.root.render.CanvasCadenceDriver
@@ -113,6 +116,11 @@ internal object SamsungAodHostAdapter : AodHostAdapter {
         mainHandler.postDelayed(stockGeometryRecheck, STOCK_GEOMETRY_RECHECK_DEBOUNCE_MS)
     }
 
+    private val stockGeometryRegistration =
+        globalLayoutRegistration(stockGeometryGlobalLayoutListener)
+    private val populatedContainerRegistration =
+        preDrawRegistration(populatedContainerPreDrawListener)
+
     override val hostId: String = "samsung-oneui"
 
     override fun isSurfaceCapabilityAvailable(): Boolean =
@@ -155,9 +163,9 @@ internal object SamsungAodHostAdapter : AodHostAdapter {
         this.containerRef = WeakReference(container)
         this.callbacks = callbacks
         this.attached = true
-        root.viewTreeObserver.addOnGlobalLayoutListener(stockGeometryGlobalLayoutListener)
+        stockGeometryRegistration.register(root.viewTreeObserver)
         container?.addOnLayoutChangeListener(containerLayoutListener)
-        container?.viewTreeObserver?.addOnPreDrawListener(populatedContainerPreDrawListener)
+        populatedContainerRegistration.register(container?.viewTreeObserver)
     }
 
     override fun onDetach(root: ViewGroup?) {
@@ -166,11 +174,9 @@ internal object SamsungAodHostAdapter : AodHostAdapter {
         scanner.clearCaches()
         mainHandler.removeCallbacks(stockGeometryRecheck)
         drawWakeLease.detach()
-        root?.viewTreeObserver?.takeIf { it.isAlive }
-            ?.removeOnGlobalLayoutListener(stockGeometryGlobalLayoutListener)
+        stockGeometryRegistration.unregisterFrom(root)
         containerRef.get()?.removeOnLayoutChangeListener(containerLayoutListener)
-        containerRef.get()?.viewTreeObserver?.takeIf { it.isAlive }
-            ?.removeOnPreDrawListener(populatedContainerPreDrawListener)
+        populatedContainerRegistration.unregisterFrom(containerRef.get())
         rootRef.clear()
         containerRef.clear()
         callbacks = null
@@ -200,6 +206,10 @@ internal object SamsungAodHostAdapter : AodHostAdapter {
         if (wasVisible && attached && root != null) {
             drawWakeLease.pulseSettle(root)
         }
+    }
+
+    override fun presentStaticFrame(root: ViewGroup) {
+        if (!drawWakeLease.isRenewalActive) drawWakeLease.pulseSettle(root)
     }
 
     override fun isStockContentHidden(): Boolean = suppressor.isHidden

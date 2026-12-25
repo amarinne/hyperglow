@@ -3,6 +3,9 @@ package com.eza.hyperglow.root.samsung
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import com.eza.hyperglow.root.aod.AodSurfaceController
+import com.eza.hyperglow.root.capability.HookInstallOutcome
+import com.eza.hyperglow.root.capability.HookInstallTarget
+import com.eza.hyperglow.root.platform.HostCapabilityRegistry
 import com.eza.hyperglow.root.platform.HookLogger
 import com.eza.hyperglow.root.platform.HookRegistry
 import com.eza.hyperglow.root.platform.SurfaceEvidence
@@ -59,6 +62,10 @@ object SamsungAodSurfaceHook {
             SymbolRequest.method(DOZE_SERVICE_CLASS, "stopAlwaysOnDisplay")
         )
         if (started == null) {
+            HostCapabilityRegistry.recordHookInstall(
+                HookInstallTarget.AOD_SURFACE,
+                HookInstallOutcome.FAILED
+            )
             HookLogger.w(TAG, "Samsung doze service found but startAlwaysOnDisplay is missing")
             return
         }
@@ -67,6 +74,10 @@ object SamsungAodSurfaceHook {
             HookRegistry.hook(module, FEATURE_ID, stopped, StopHooker())
         }
         installed = true
+        HostCapabilityRegistry.recordHookInstall(
+            HookInstallTarget.AOD_SURFACE,
+            HookInstallOutcome.INSTALLED
+        )
         HookLogger.bootstrap(
             TAG,
             "samsung_aod_surface_hooks_installed start=true stop=${stopped != null}"

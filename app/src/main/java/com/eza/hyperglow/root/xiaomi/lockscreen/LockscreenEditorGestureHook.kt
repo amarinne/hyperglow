@@ -1,6 +1,8 @@
 package com.eza.hyperglow.root.xiaomi.lockscreen
 
 import android.view.MotionEvent
+import com.eza.hyperglow.root.capability.HookInstallOutcome
+import com.eza.hyperglow.root.capability.HookInstallTarget
 import com.eza.hyperglow.root.capability.XiaomiCapability
 import com.eza.hyperglow.root.platform.HostCapabilityRegistry
 import com.eza.hyperglow.root.platform.HookLogger
@@ -38,26 +40,40 @@ internal object LockscreenEditorGestureHook {
     @Synchronized
     fun install(module: XposedModule, classLoader: ClassLoader) {
         if (installed) return
+        if (SymbolResolver.resolveClass(classLoader, FEATURE_ID, EDITOR_HELPER) == null &&
+            SymbolResolver.resolveClass(classLoader, FEATURE_ID, MAGAZINE_CONTROLLER) == null
+        ) return
         val touch = SymbolResolver.resolveMethod(
             classLoader,
             FEATURE_ID,
             SymbolRequest.method(EDITOR_HELPER, "onTouchEvent", MotionEvent::class.java.name)
-        ) ?: return
+        ) ?: return failInstall()
         val launch = SymbolResolver.resolveMethod(
             classLoader,
             FEATURE_ID,
             SymbolRequest.method(EDITOR_HELPER, "tryStartEditActivity")
-        ) ?: return
+        ) ?: return failInstall()
         val showMagazinePreview = SymbolResolver.resolveMethod(
             classLoader,
             FEATURE_ID,
             SymbolRequest.method(MAGAZINE_CONTROLLER, "handleSingleClickEvent")
-        ) ?: return
+        ) ?: return failInstall()
         HookRegistry.hook(module, FEATURE_ID, touch, EditorTouchHooker)
         HookRegistry.hook(module, FEATURE_ID, launch, EditorLaunchHooker)
         HookRegistry.hook(module, FEATURE_ID, showMagazinePreview, MagazinePreviewHooker)
         installed = true
+        HostCapabilityRegistry.recordHookInstall(
+            HookInstallTarget.LOCKSCREEN_EDITOR_GESTURE,
+            HookInstallOutcome.INSTALLED
+        )
         HookLogger.i(TAG, "Lockscreen customization hooks installed")
+    }
+
+    private fun failInstall() {
+        HostCapabilityRegistry.recordHookInstall(
+            HookInstallTarget.LOCKSCREEN_EDITOR_GESTURE,
+            HookInstallOutcome.FAILED
+        )
     }
 
     private object EditorTouchHooker : Hooker {

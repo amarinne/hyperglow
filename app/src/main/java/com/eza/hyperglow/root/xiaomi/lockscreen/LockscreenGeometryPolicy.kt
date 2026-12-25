@@ -132,7 +132,7 @@ internal data class LockscreenLayoutResult(
 internal fun shouldShowLockscreen(inputs: LockscreenVisibilityInputs): Boolean =
     inputs.featureEnabled &&
         inputs.supported &&
-        inputs.defaultTheme &&
+        // Custom lockscreen themes are allowed; clock/notification geometry and usableArea guard placement.
         inputs.primaryDisplay &&
         inputs.keyguardShowing &&
         !inputs.bouncerShowing &&
@@ -143,15 +143,38 @@ internal fun shouldRenderLockscreenSnapshot(
     snapshot: LyricSnapshot?,
     profileEnabled: Boolean,
     transitionFailed: Boolean,
-    nowElapsedMs: Long
+    nowElapsedMs: Long,
+    dozeDelegated: Boolean = false
 ): Boolean = snapshot != null &&
     snapshot.visible &&
     snapshot.isAuthorizedForPresentation() &&
-    snapshot.lockscreenEnabled &&
+    // In full-screen AOD this surface is the AOD, so the AOD switch decides, not the lockscreen one.
+    (if (dozeDelegated) snapshot.aodEnabled else snapshot.lockscreenEnabled) &&
     profileEnabled &&
     !transitionFailed &&
     !snapshot.metadata.startsWith("AOD DEMO") &&
     nowElapsedMs - snapshot.updatedAtElapsedMs <= LYRIC_SNAPSHOT_FRESH_MS
+
+/**
+ * The keyguard window gets no draw lock of its own in doze, so frames drawn while the panel is in
+ * `DOZE_SUSPEND` never reach it. Same intent as the AOD surface: playing lyrics with keepalive.
+ */
+internal fun shouldHoldDozeDrawLease(
+    dozeDelegated: Boolean,
+    visible: Boolean,
+    keepAlive: Boolean,
+    playbackActive: Boolean
+): Boolean = dozeDelegated && visible && keepAlive && playbackActive
+
+/**
+ * The reveal fades the card in from alpha 0 on Choreographer. In doze the first Handler tick reads
+ * that 0, stops the canvas cadence, and nothing restarts it, so a dozing card appears at once.
+ */
+internal fun shouldAnimateLockscreenReveal(
+    wasVisible: Boolean,
+    handoffActive: Boolean,
+    dozeDelegated: Boolean
+): Boolean = !wasVisible && !handoffActive && !dozeDelegated
 
 internal fun freezeLockscreenSnapshot(
     snapshot: LyricSnapshot,

@@ -11,7 +11,8 @@ them directly through GitHub or the Telegram group.
 
 - Your description and chosen category.
 - HyperGlow, System UI, Xiaomi AOD, Spotify, Android, device, build, and locale metadata.
-- HyperGlow capability/symbol results and allowlisted runtime settings.
+- HyperGlow capability/symbol results, whether each hook installed, whether lyrics were drawn on AOD
+  and the lock screen since System UI started, and allowlisted runtime settings.
 - Current song title, artist, album, Spotify track URI, lyric provider/language/timing information,
   and bounded current original/transliterated/translated lyric lines when available.
 - If you explicitly run guided capture: filtered HyperGlow logs, allowed-process crash excerpts, and

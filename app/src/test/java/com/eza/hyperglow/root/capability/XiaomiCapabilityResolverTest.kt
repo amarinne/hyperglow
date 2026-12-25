@@ -158,4 +158,62 @@ class XiaomiCapabilityResolverTest {
         assertTrue(XiaomiCapability.LOCKSCREEN_GEOMETRY in capabilities)
         assertEquals(XiaomiProfileState.AVAILABLE, resolveXiaomiProfileState(capabilities))
     }
+
+    @Test
+    fun failedHookInstallsRevokeMatchingCapabilitiesEvenWhenProbesPassed() {
+        val allSymbols = XiaomiSymbolSnapshot(
+            aodSurface = true,
+            aodHostContainer = true,
+            aodPositionUpdates = true,
+            aodPositionTarget = true,
+            aodLifetimeGuard = true,
+            aodBrightness = true,
+            aodWakeBroker = true,
+            lockscreenHost = true,
+            lockscreenController = true,
+            lockscreenHostContainer = true,
+            lockscreenGeometry = true,
+            linkageDirection = true,
+            linkageGeometry = true,
+            raiseToAod = true,
+            lockscreenEditorGesture = true,
+            fullAod = true,
+            videoDepth = true
+        )
+        val full = resolveXiaomiCapabilities(allSymbols)
+        assertEquals(XiaomiCapability.entries.size, full.size)
+
+        val degraded = resolveXiaomiCapabilities(
+            allSymbols,
+            mapOf(
+                HookInstallTarget.AOD_BRIGHTNESS to HookInstallOutcome.FAILED,
+                HookInstallTarget.AOD_POSITION to HookInstallOutcome.FAILED
+            )
+        )
+        assertFalse(XiaomiCapability.AOD_BRIGHTNESS in degraded)
+        assertFalse(XiaomiCapability.AOD_POSITION_UPDATES in degraded)
+        assertTrue(XiaomiCapability.AOD_SURFACE in degraded)
+        assertTrue(XiaomiCapability.AOD_LIFETIME_GUARD in degraded)
+        assertEquals(XiaomiCapability.entries.size - 2, degraded.size)
+
+        val brokenAodSurface = resolveXiaomiCapabilities(
+            allSymbols,
+            mapOf(HookInstallTarget.AOD_SURFACE to HookInstallOutcome.FAILED)
+        )
+        assertFalse(XiaomiCapability.AOD_SURFACE in brokenAodSurface)
+        assertFalse(XiaomiCapability.AOD_POSITION_UPDATES in brokenAodSurface)
+        assertFalse(XiaomiCapability.AOD_LIFETIME_GUARD in brokenAodSurface)
+        assertFalse(XiaomiCapability.AOD_BRIGHTNESS in brokenAodSurface)
+        assertFalse(XiaomiCapability.FULL_AOD in brokenAodSurface)
+        assertTrue(XiaomiCapability.LOCKSCREEN_GEOMETRY in brokenAodSurface)
+    }
+
+    @Test
+    fun fullScreenAodFramesDrawnByTheLockscreenSurfaceCountAsAodFrames() {
+        val status = SurfacePresentationStatus.fromMarkers(
+            setOf(FULL_SCREEN_AOD_YIELDED, FULL_SCREEN_AOD_FIRST_FRAME)
+        )
+        assertTrue(status.aodFirstFrameRendered)
+        assertFalse(status.lockscreenFirstFrameRendered)
+    }
 }

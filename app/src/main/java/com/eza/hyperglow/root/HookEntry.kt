@@ -58,9 +58,9 @@ class HookEntry : XposedModule() {
         SymbolResolver.withBridgeScope {
             HostCapabilityRegistry.observeDefaultLoader(param.defaultClassLoader)
             HostCapabilityRegistry.observeDynamicLoader(param.defaultClassLoader)
-            reportDefaultLoaderProbes()
             installDefaultLoaderHooks(this, param.defaultClassLoader)
             installDynamicLoaderHooks(this, param.defaultClassLoader)
+            reportDefaultLoaderProbes()
         }
         installClassLoaderHook(this)
         HookLogger.bootstrap(TAG, "symbol_resolution ${SymbolResolver.statsLine()} ${SymbolSourceLog.summary()}")
@@ -108,9 +108,9 @@ class HookEntry : XposedModule() {
         SymbolResolver.withBridgeScope {
             HostCapabilityRegistry.observeDefaultLoader(classLoader)
             HostCapabilityRegistry.observeDynamicLoader(classLoader)
-            reportDefaultLoaderProbes()
             installDefaultLoaderHooks(this, classLoader)
             installDynamicLoaderHooks(this, classLoader)
+            reportDefaultLoaderProbes()
         }
         installClassLoaderHook(this)
         SystemUiLifecycleHook.bootstrap(application, OEM_HOSTS)
@@ -141,8 +141,8 @@ class HookEntry : XposedModule() {
             if (DexKitRuntime.isFrameworkOnlyLoader(loader)) return result
             SymbolResolver.withBridgeScope {
                 HostCapabilityRegistry.observeDynamicLoader(loader)
-                SystemUiLyricProjectionRuntime.projection.reportCapabilities()
                 installDynamicLoaderHooks(module, loader)
+                SystemUiLyricProjectionRuntime.projection.reportCapabilities()
             }
             return result
         }

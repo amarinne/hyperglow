@@ -127,6 +127,7 @@ internal class AodLyricClient(
     private val pendingConfiguration = GenerationBoundLatest<WirePayload>()
     private val pendingState = GenerationBoundLatest<AodStateWireMessage>()
     private val retry = Runnable { attemptBind() }
+    private val deliverCapabilityReport = Runnable { if (!stopped) reportCapabilities() }
     private val deliverConfiguration = Runnable {
         val configuration = synchronized(this) {
             if (stopped) {
@@ -299,6 +300,7 @@ internal class AodLyricClient(
         bindingUser = UserHandle.getUserHandleForUid(userUid.toInt())
         bindUserId = userId
         stopped = false
+        HostCapabilityRegistry.setReportChangedListener(::requestCapabilityReport)
         HookLogger.bootstrap(TAG, "bridge_bind_requested user=${userId.coerceIn(-1, 99_999)}")
         attemptBind()
     }
@@ -337,6 +339,9 @@ internal class AodLyricClient(
             )
         }
         if (!bound) {
+            // A refused bind still registers the connection with LoadedApk; retries run every 30 s
+            // for as long as the app is missing or stopped, so each one has to be released.
+            runCatching { appContext.unbindService(serviceConnection) }
             callback = null
             connection = null
             scheduleRetry()
@@ -391,7 +396,15 @@ internal class AodLyricClient(
         mainHandler.postDelayed(retry, retryDelayMs(retryAttempt))
     }
 
+    /** Hook installs report in bursts from class-loader threads; one report on main covers them. */
+    private fun requestCapabilityReport() {
+        mainHandler.removeCallbacks(deliverCapabilityReport)
+        mainHandler.post(deliverCapabilityReport)
+    }
+
     override fun unbind() {
+        HostCapabilityRegistry.setReportChangedListener(null)
+        mainHandler.removeCallbacks(deliverCapabilityReport)
         stopped = true
         bindingGeneration++
         mainHandler.removeCallbacks(connectWatchdog)
@@ -437,6 +450,7 @@ internal class AodLyricClient(
     }
 
     override fun reportCapabilities() {
+        if (Looper.myLooper() != Looper.getMainLooper()) return requestCapabilityReport()
         val remote = bridge
         if (remote == null) {
             val now = SystemClock.elapsedRealtime()
@@ -492,7 +506,13 @@ internal fun capabilityReportSignature(snapshot: XiaomiCapabilityReport): String
         snapshot.rawProbes.entries
             .sortedBy { it.key.name }
             .joinToString(",") { "${it.key.name}=${it.value}" }
-    )
+    ).append('|')
+    append(
+        snapshot.hookInstallOutcomes.entries
+            .sortedBy { it.key.wireKey }
+            .joinToString(",") { "${it.key.wireKey}=${it.value.wireValue}" }
+    ).append('|')
+    append(snapshot.presentationStatus.evidenceMarkers.sorted().joinToString(","))
 }
 
 internal fun retryDelayMs(attempt: Int): Long {

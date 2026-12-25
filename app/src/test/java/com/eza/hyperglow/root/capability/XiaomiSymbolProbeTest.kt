@@ -96,7 +96,8 @@ class XiaomiSymbolProbeTest {
 
         assertFalse(missing.contains(XiaomiSymbolProbe.AOD_SURFACE_LIFECYCLE.name))
         assertTrue(missing.contains(XiaomiSymbolProbe.AOD_WAKE_SEAM.name))
-        assertEquals(14, missing.split(",").size)
+        assertTrue(missing.contains(XiaomiSymbolProbe.AOD_BRIGHTNESS.name))
+        assertEquals(XiaomiSymbolProbe.entries.size - 2, missing.split(",").size)
     }
 
     @Test

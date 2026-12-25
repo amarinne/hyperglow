@@ -1,5 +1,7 @@
 package com.eza.hyperglow.root.xiaomi.lockscreen
 
+import com.eza.hyperglow.root.capability.HookInstallOutcome
+import com.eza.hyperglow.root.capability.HookInstallTarget
 import com.eza.hyperglow.root.capability.XiaomiCapability
 import com.eza.hyperglow.root.platform.HostCapabilityRegistry
 import com.eza.hyperglow.root.platform.HookLogger
@@ -32,13 +34,25 @@ internal object RaiseToAodHook {
     @Synchronized
     fun install(module: XposedModule, classLoader: ClassLoader) {
         if (installed) return
+        // PowerManager exists on every ROM; only a Xiaomi keyguard sends the pickup wake.
+        if (SymbolResolver.resolveClass(classLoader, FEATURE_ID, KEYGUARD_SENSOR_INJECTOR) == null) return
         val wakeUp = SymbolResolver.resolveMethod(
             classLoader,
             FEATURE_ID,
             SymbolRequest.method(POWER_MANAGER, "wakeUp", "long", "java.lang.String")
-        ) ?: return
+        ) ?: run {
+            HostCapabilityRegistry.recordHookInstall(
+                HookInstallTarget.RAISE_TO_AOD,
+                HookInstallOutcome.FAILED
+            )
+            return
+        }
         HookRegistry.hook(module, FEATURE_ID, wakeUp, WakeUpHooker)
         installed = true
+        HostCapabilityRegistry.recordHookInstall(
+            HookInstallTarget.RAISE_TO_AOD,
+            HookInstallOutcome.INSTALLED
+        )
         HookLogger.i(TAG, "Pickup wake remap hook installed")
     }
 
@@ -61,6 +75,8 @@ internal object RaiseToAodHook {
     }
 
     private const val POWER_MANAGER = "android.os.PowerManager"
+    private const val KEYGUARD_SENSOR_INJECTOR =
+        "com.android.keyguard.injector.KeyguardSensorInjector"
     private const val FEATURE_ID = "raise-to-aod"
     private const val TAG = "RaiseToAodHook"
 }

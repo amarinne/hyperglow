@@ -827,25 +827,28 @@ private fun HomeScreen(
                                     enabled = aodSupported
                                 )
                                 if (!suppressStockAodContent) {
-                                ArrowPreference(
-                                    title = stringResource(R.string.setting_aod_clock_image),
-                                    summary = if (positionFollowingSupported) {
-                                        aodMovementLabel(context, positionFollowing, burnInPattern)
-                                    } else {
-                                        stringResource(R.string.summary_aod_placement_unsupported)
-                                    },
-                                    onClick = { if (positionFollowingSupported) showBurnInPatternDialog = true },
-                                    enabled = aodSupported && positionFollowingSupported
-                                )
-                                if (aodSupported && positionFollowingSupported && positionFollowing &&
-                                    !burnInPattern.isStaticClockPlacement()
+                                    ArrowPreference(
+                                        title = stringResource(R.string.setting_aod_clock_image),
+                                        summary = if (positionFollowingSupported) {
+                                            aodMovementLabel(context, positionFollowing, burnInPattern)
+                                        } else {
+                                            stringResource(R.string.summary_aod_placement_unsupported)
+                                        },
+                                        onClick = { if (positionFollowingSupported) showBurnInPatternDialog = true },
+                                        enabled = aodSupported && positionFollowingSupported
+                                    )
+                                }
+                                if (capabilityGates.usesMovementInterval(
+                                        suppressStockAodContent,
+                                        positionFollowing,
+                                        burnInPattern
+                                    )
                                 ) {
                                     ArrowPreference(
                                         title = stringResource(R.string.setting_movement_interval),
                                         summary = burnInIntervalLabel(context, burnInIntervalMs),
                                         onClick = { showBurnInIntervalDialog = true }
                                     )
-                                }
                                 }
                             }
                         )

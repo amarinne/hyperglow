@@ -2,6 +2,8 @@ package com.eza.hyperglow.root.xiaomi
 
 import android.app.Application
 import com.eza.hyperglow.customization.AodBrightnessMode
+import com.eza.hyperglow.root.capability.HookInstallOutcome
+import com.eza.hyperglow.root.capability.HookInstallTarget
 import com.eza.hyperglow.root.platform.HostCapabilityRegistry
 import com.eza.hyperglow.root.platform.HookLogger
 import com.eza.hyperglow.root.platform.SystemUiOemHost
@@ -15,6 +17,7 @@ import com.eza.hyperglow.root.xiaomi.lockscreen.LockscreenEditorGestureHook
 import com.eza.hyperglow.root.xiaomi.lockscreen.LockscreenSurfaceHook
 import com.eza.hyperglow.root.xiaomi.lockscreen.RaiseToAodController
 import com.eza.hyperglow.root.xiaomi.lockscreen.RaiseToAodHook
+import com.eza.hyperglow.root.xiaomi.model.XiaomiAodHostResolver
 import com.eza.hyperglow.root.xiaomi.model.XiaomiCapabilityProbes
 import com.eza.hyperglow.root.xiaomi.model.XiaomiSymbolFilter
 import com.eza.hyperglow.root.xiaomi.power.AodBrightnessController
@@ -34,6 +37,11 @@ import io.github.libxposed.api.XposedModule
  */
 internal object XiaomiHostModule : SystemUiOemHost {
     private const val TAG = "XiaomiHostModule"
+    private const val FEATURE_ID = "xiaomi-host"
+    private val HOST_CLASSES = listOf(
+        "com.android.keyguard.panel.KeyguardPanelViewController",
+        "com.miui.aod.AODView"
+    )
 
     override val id: String = "xiaomi"
 
@@ -44,63 +52,59 @@ internal object XiaomiHostModule : SystemUiOemHost {
     }
 
     override fun installDefaultLoaderHooks(module: XposedModule, classLoader: ClassLoader) {
-        try {
+        install(classLoader, HookInstallTarget.LOCKSCREEN_SURFACE) {
             LockscreenSurfaceHook.install(module, classLoader)
-        } catch (error: Exception) {
-            HookLogger.w(TAG, "Lockscreen hooks unavailable", error)
         }
-        try {
+        install(classLoader, HookInstallTarget.LINKAGE_TRANSITION) {
             LinkageTransitionHook.install(module, classLoader)
-        } catch (error: Exception) {
-            HookLogger.w(TAG, "Linkage hook unavailable", error)
         }
-        try {
+        install(classLoader, HookInstallTarget.CLOCK_MORPH) {
             SystemUiClockMorphHook.install(module, classLoader)
-        } catch (error: Exception) {
-            HookLogger.w(TAG, "SystemUI clock morph geometry hook unavailable", error)
         }
-        try {
+        install(classLoader, HookInstallTarget.RAISE_TO_AOD) {
             RaiseToAodHook.install(module, classLoader)
-        } catch (error: Exception) {
-            HookLogger.w(TAG, "Raise-to-AOD hook unavailable", error)
         }
-        try {
+        install(classLoader, HookInstallTarget.LOCKSCREEN_EDITOR_GESTURE) {
             LockscreenEditorGestureHook.install(module, classLoader)
-        } catch (error: Exception) {
-            HookLogger.w(TAG, "Lockscreen editor gesture hook unavailable", error)
         }
     }
 
     override fun installDynamicLoaderHooks(module: XposedModule, classLoader: ClassLoader) {
-        try {
+        install(classLoader, HookInstallTarget.AOD_SURFACE) {
             AodSurfaceHook.install(module, classLoader)
-        } catch (error: Exception) {
-            HookLogger.w(TAG, "AOD hook unavailable", error)
         }
-        try {
+        install(classLoader, HookInstallTarget.AOD_LIFETIME) {
             AodLifetimeHook.install(module, classLoader)
-        } catch (error: Exception) {
-            HookLogger.w(TAG, "AOD lifetime hook unavailable", error)
         }
-        try {
+        install(classLoader, HookInstallTarget.AOD_BRIGHTNESS) {
             AodBrightnessHook.install(module, classLoader)
-        } catch (error: Exception) {
-            HookLogger.w(TAG, "AOD brightness hook unavailable", error)
         }
-        try {
+        install(classLoader, HookInstallTarget.AOD_POSITION) {
             AodPositionHook.install(module, classLoader)
-        } catch (error: Exception) {
-            HookLogger.w(TAG, "AOD position hook unavailable", error)
         }
-        try {
+        install(classLoader, HookInstallTarget.AOD_DISPLAY_STATE) {
             AodDisplayStateHook.install(module, classLoader)
-        } catch (error: Exception) {
-            HookLogger.w(TAG, "AOD display-state hook unavailable", error)
         }
-        try {
+        install(classLoader, HookInstallTarget.AOD_WAKE_BROKER) {
             AodWakeBroker.install(module, classLoader)
+        }
+    }
+
+    /**
+     * One hook family failing never stops the next. The failure is reported only for a loader that
+     * holds Xiaomi's keyguard or AOD, because installs also run on every unrelated class loader.
+     */
+    private fun install(classLoader: ClassLoader, target: HookInstallTarget, block: () -> Unit) {
+        try {
+            block()
         } catch (error: Exception) {
-            HookLogger.w(TAG, "AOD wake broker unavailable", error)
+            HookLogger.w(TAG, "Hook family unavailable target=${target.wireKey}", error)
+            val hostLoader = HOST_CLASSES.any {
+                SymbolResolver.resolveClass(classLoader, FEATURE_ID, it) != null
+            } || XiaomiAodHostResolver.looksLikeAodLoader(classLoader)
+            if (hostLoader) {
+                HostCapabilityRegistry.recordHookInstall(target, HookInstallOutcome.FAILED)
+            }
         }
     }
 
