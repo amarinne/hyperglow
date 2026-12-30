@@ -79,6 +79,32 @@ class SymbolResolverTest {
         assertEquals(0, actual!!.parameterCount)
     }
 
+    @Test
+    fun linkageErrorInLoaderFailsClosedWithoutCrashing() {
+        val brokenLoader = object : ClassLoader(loader) {
+            override fun loadClass(name: String): Class<*> {
+                if (name == "com.broken.PluginClass") throw NoClassDefFoundError("missing dep")
+                return super.loadClass(name)
+            }
+        }
+
+        assertNull(SymbolResolver.resolveClass(brokenLoader, "test", "com.broken.PluginClass"))
+        assertNull(
+            SymbolResolver.resolveMethod(
+                brokenLoader,
+                "test",
+                SymbolRequest.method("com.broken.PluginClass", "run")
+            )
+        )
+        assertNull(
+            SymbolResolver.resolveField(
+                brokenLoader,
+                "test",
+                SymbolRequest.field("com.broken.PluginClass", "field")
+            )
+        )
+    }
+
     @Test(expected = OutOfMemoryError::class)
     fun fatalLoaderFailurePropagates() {
         val failingLoader = object : ClassLoader(loader) {

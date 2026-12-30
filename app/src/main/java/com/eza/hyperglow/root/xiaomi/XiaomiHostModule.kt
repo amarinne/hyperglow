@@ -31,6 +31,7 @@ import com.eza.hyperglow.root.xiaomi.transition.LinkageTransitionCoordinator
 import com.eza.hyperglow.root.xiaomi.transition.LinkageTransitionHook
 import com.eza.hyperglow.root.xiaomi.transition.SystemUiClockMorphHook
 import io.github.libxposed.api.XposedModule
+import java.util.WeakHashMap
 
 /**
  * Top-level Xiaomi HyperOS / MIUI host module registered with [com.eza.hyperglow.root.HookEntry].
@@ -42,6 +43,8 @@ internal object XiaomiHostModule : SystemUiOemHost {
         "com.android.keyguard.panel.KeyguardPanelViewController",
         "com.miui.aod.AODView"
     )
+
+    private val awaitingAodHosts = BootstrapRetryQueue<ClassLoader, XposedModule>()
 
     override val id: String = "xiaomi"
 
@@ -72,6 +75,11 @@ internal object XiaomiHostModule : SystemUiOemHost {
     override fun installDynamicLoaderHooks(module: XposedModule, classLoader: ClassLoader) {
         install(classLoader, HookInstallTarget.AOD_SURFACE) {
             AodSurfaceHook.install(module, classLoader)
+        }
+        if (XiaomiAodHostResolver.isInconclusive(classLoader)) {
+            if (!awaitingAodHosts.enqueue(classLoader, module)) {
+                retryAodHosts(listOf(classLoader to module))
+            }
         }
         install(classLoader, HookInstallTarget.AOD_LIFETIME) {
             AodLifetimeHook.install(module, classLoader)
@@ -108,7 +116,24 @@ internal object XiaomiHostModule : SystemUiOemHost {
         }
     }
 
+    /**
+     * Repeats the AOD host lookup for loaders that arrived before the application context DexKit
+     * needs. Nothing else revisits a loader, so without this the AOD surface stayed unhooked.
+     */
+    private fun retryAodHosts(waiting: List<Pair<ClassLoader, XposedModule>>) {
+        if (waiting.isEmpty()) return
+        SymbolResolver.withBridgeScope {
+            waiting.forEach { (classLoader, module) ->
+                HostCapabilityRegistry.observeDynamicLoader(classLoader)
+                install(classLoader, HookInstallTarget.AOD_SURFACE) {
+                    AodSurfaceHook.install(module, classLoader)
+                }
+            }
+        }
+    }
+
     override fun onSystemUiBootstrap(application: Application) {
+        retryAodHosts(awaitingAodHosts.drainAtBootstrap())
         AodWakeBroker.observeContext(application)
         SystemUiLyricProjectionRuntime.projection.registerConfigurationObserver("raise-to-aod") { cfg ->
             RaiseToAodController.setEnabled(cfg?.raiseToAod == true)
@@ -128,6 +153,36 @@ internal object XiaomiHostModule : SystemUiOemHost {
     override fun prepareHotReload() {
         AodLifetimeController.cancelPendingForReload()
         AodBrightnessController.cancelPendingForReload()
+        awaitingAodHosts.reset()
+    }
+}
+
+/**
+ * Holds work that has to wait for the application context. Class loaders arrive on any thread, so
+ * one can finish its early lookup just after bootstrap drained the queue; [enqueue] then refuses it
+ * and the caller retries at once, because no second drain follows.
+ */
+internal class BootstrapRetryQueue<K, V> {
+    private val waiting = WeakHashMap<K, V>()
+    private var bootstrapped = false
+
+    @Synchronized
+    fun enqueue(key: K, value: V): Boolean {
+        if (bootstrapped) return false
+        waiting[key] = value
+        return true
+    }
+
+    @Synchronized
+    fun drainAtBootstrap(): List<Pair<K, V>> {
+        bootstrapped = true
+        return waiting.toList().also { waiting.clear() }
+    }
+
+    @Synchronized
+    fun reset() {
+        bootstrapped = false
+        waiting.clear()
     }
 }
 

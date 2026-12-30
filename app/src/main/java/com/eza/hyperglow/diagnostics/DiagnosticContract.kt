@@ -283,6 +283,9 @@ internal object DiagnosticReportCodec {
         prettyPrint = true
     }
 
+    internal fun encodedByteSize(report: DiagnosticReportEnvelope): Int =
+        json.encodeToString(report).utf8Size()
+
     fun encode(report: DiagnosticReportEnvelope): String {
         require(isValidReport(report)) { "Invalid diagnostic report" }
         val encoded = json.encodeToString(report)

@@ -114,7 +114,6 @@
     <string name="runtime_unavailable">Unavailable on this System UI profile.</string>
     <string name="surface_aod">AOD</string>
     <string name="surface_lockscreen">lock screen</string>
-    <string name="duration_clear_immediately">Clear immediately</string>
     <string name="duration_n_seconds">%1$d seconds</string>
     <string name="duration_5_seconds">5 seconds</string>
     <string name="duration_10_seconds">10 seconds</string>

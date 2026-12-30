@@ -158,6 +158,31 @@ class SystemUiLyricProjectionTest {
     }
 
     @Test
+    fun keepAliveWireMessagePreservesPauseRetentionEligibleOnlyWhenNotPlaying() {
+        val paused = AodStateWireMessage.KeepAlive(
+            revision = 4L,
+            userId = 0,
+            updatedAtElapsedMs = 500L,
+            keepAlive = false,
+            wakeSignal = 9L,
+            playbackActive = false,
+            pauseRetentionEligible = true
+        ).toLyricProjectionMessage() as LyricProjectionMessage.KeepAlive
+        assertTrue(paused.value.pauseRetentionEligible)
+
+        val playing = AodStateWireMessage.KeepAlive(
+            revision = 5L,
+            userId = 0,
+            updatedAtElapsedMs = 600L,
+            keepAlive = true,
+            wakeSignal = 9L,
+            playbackActive = true,
+            pauseRetentionEligible = true
+        ).toLyricProjectionMessage() as LyricProjectionMessage.KeepAlive
+        assertFalse(playing.value.pauseRetentionEligible)
+    }
+
+    @Test
     fun futureWireTimestampFailsClosedBeforeProjectionAcceptance() {
         val harness = Harness()
         val subscriber = RecordingSubscriber(LyricSurfaceKind.AOD)

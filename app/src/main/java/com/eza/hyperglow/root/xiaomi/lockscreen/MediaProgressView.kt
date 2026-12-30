@@ -10,7 +10,12 @@ import com.eza.hyperglow.root.render.CadenceChange
 import com.eza.hyperglow.root.render.EffectiveCadenceGate
 import com.eza.hyperglow.root.render.EffectiveCadenceInputs
 import com.eza.hyperglow.root.render.isEffectiveCadenceActive
+import com.eza.hyperglow.root.render.isPanelDark
 import com.eza.hyperglow.root.render.resolveAodPalette
+import com.eza.hyperglow.root.render.shouldSyncCadenceOnDraw
+
+internal fun shouldAnimateMediaProgress(durationMs: Long, speed: Float): Boolean =
+    durationMs > 0L && speed.isFinite() && speed > 0f
 
 internal fun projectedMediaProgress(
     durationMs: Long,
@@ -35,12 +40,14 @@ internal class MediaProgressView(context: Context) : View(context) {
     private var sceneActive = false
     private var aggregatedVisible = false
     private val cadenceGate = EffectiveCadenceGate()
+    private var pendingCadenceDraw = false
     private val frame = object : Runnable {
         override fun run() {
             if (!effectiveCadenceActive()) {
-                syncCadence()
+                applyCadenceActive(false)
                 return
             }
+            pendingCadenceDraw = true
             invalidate()
             postDelayed(this, FRAME_INTERVAL_MS)
         }
@@ -58,6 +65,10 @@ internal class MediaProgressView(context: Context) : View(context) {
     fun setSceneActive(active: Boolean) {
         if (sceneActive == active) return
         sceneActive = active
+        syncCadence()
+    }
+
+    fun syncCadenceIfNeeded() {
         syncCadence()
     }
 
@@ -79,6 +90,7 @@ internal class MediaProgressView(context: Context) : View(context) {
     }
 
     fun stop() {
+        pendingCadenceDraw = false
         cadenceGate.update(false)
         removeCallbacks(frame)
     }
@@ -105,9 +117,17 @@ internal class MediaProgressView(context: Context) : View(context) {
         syncCadence()
     }
 
+    /** The display went dark or lit up again; nothing else restarts a loop that a dark panel ended. */
+    override fun onScreenStateChanged(screenState: Int) {
+        super.onScreenStateChanged(screenState)
+        syncCadence()
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        syncCadence()
+        val fromCadenceTick = pendingCadenceDraw
+        pendingCadenceDraw = false
+        if (shouldSyncCadenceOnDraw(fromCadenceTick, cadenceGate.isActive)) syncCadence()
         val radius = height / 2f
         canvas.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), radius, radius, trackPaint)
         val progress = projectedMediaProgress(
@@ -134,7 +154,8 @@ internal class MediaProgressView(context: Context) : View(context) {
             windowVisible = windowVisibility == VISIBLE,
             aggregatedVisible = aggregatedVisible && isShown,
             effectiveAlpha = effectiveAlpha(),
-            timedOrTransitionActive = durationMs > 0L
+            timedOrTransitionActive = shouldAnimateMediaProgress(durationMs, speed),
+            panelDark = isPanelDark(this)
         )
     )
 
@@ -150,12 +171,20 @@ internal class MediaProgressView(context: Context) : View(context) {
     }
 
     private fun syncCadence() {
-        when (cadenceGate.update(effectiveCadenceActive())) {
+        applyCadenceActive(effectiveCadenceActive())
+    }
+
+    private fun applyCadenceActive(nextActive: Boolean) {
+        when (cadenceGate.update(nextActive)) {
             CadenceChange.START -> {
+                pendingCadenceDraw = false
                 removeCallbacks(frame)
                 post(frame)
             }
-            CadenceChange.STOP -> removeCallbacks(frame)
+            CadenceChange.STOP -> {
+                pendingCadenceDraw = false
+                removeCallbacks(frame)
+            }
             CadenceChange.NONE -> Unit
         }
     }

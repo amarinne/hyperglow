@@ -56,8 +56,7 @@ internal fun resolveAodWakeAvailability(
 /**
  * Whether a reference the broker holds is worth replacing. A live host is only adopted when it is
  * a different instance, so a repeat of the same one cannot re-log, and a null is never allowed to
- * clear a reference Xiaomi is still using. The wake method is kept once resolved: it belongs to
- * the class, not the instance, and re-reading it per loader would churn the reference for nothing.
+ * clear a reference Xiaomi is still using.
  */
 internal fun shouldAdoptAodWakeReference(
     current: Any?,
@@ -87,20 +86,53 @@ internal fun aodWakeUnavailableDetail(
     ""
 }
 
+/**
+ * The wake host and the method that can be invoked on it, kept as a matching pair. The method
+ * belongs to the host's class, and a reloaded AOD plugin brings a new class under the same name, so
+ * a method held from the previous loader throws on every wake. Not thread-safe; the broker guards it.
+ */
+internal class AodWakeTarget(private val resolveMethod: (Any) -> Method?) {
+    var host: Any? = null
+        private set
+    var method: Method? = null
+        private set
+
+    fun adoptHost(candidate: Any?): Boolean {
+        if (candidate == null || !shouldAdoptAodWakeReference(host, candidate)) return false
+        host = candidate
+        if (method?.accepts(candidate) != true) {
+            method = resolveMethod(candidate)?.takeIf { it.accepts(candidate) }
+        }
+        return true
+    }
+
+    /** Install seam. Replaces a held method only when that one cannot serve the captured host. */
+    fun offerMethod(candidate: Method) {
+        val held = method
+        val target = host
+        if (held == null || target != null && !held.accepts(target)) {
+            if (target == null || candidate.accepts(target)) method = candidate
+        }
+    }
+
+    private fun Method.accepts(target: Any): Boolean = declaringClass.isInstance(target)
+}
+
 internal object AodWakeBroker {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val hookedClassLoaders = Collections.synchronizedSet(
         Collections.newSetFromMap(WeakHashMap<ClassLoader, Boolean>())
     )
-    private val recordedInstallSkips = Collections.synchronizedSet(mutableSetOf<String>())
+    private val recordedInstallSkips = mutableSetOf<String>()
 
     // Latest verified host remains usable after Xiaomi tears down the visible AOD plugin instance.
     // One strong reference is intentional: it is the recovery seam that can recreate sleeping AOD.
     // Hook interceptors write these from arbitrary threads and a wake request reads them from a
     // Binder or main thread, so every access is guarded and callers act on a snapshot taken under
     // the monitor. Nothing that can re-enter the host is called while holding it.
-    private var host: Any? = null
-    private var fireAodStateMethod: Method? = null
+    private val target = AodWakeTarget { host ->
+        host.javaClass.classLoader?.let(::resolveWakeMethod)
+    }
     private var powerManager: PowerManager? = null
     private var lastRequestElapsedMs = Long.MIN_VALUE
     private var unavailableReason: AodWakeAvailability? = null
@@ -131,11 +163,7 @@ internal object AodWakeBroker {
             noteInstallSkip("m_context")
             return
         }
-        val fireAodState = SymbolResolver.resolveMethod(
-            classLoader,
-            FEATURE_ID,
-            SymbolRequest.method(DOZE_HOST_CLASS, "fireAodState", "boolean", "java.lang.String")
-        )
+        val fireAodState = resolveWakeMethod(classLoader)
         if (fireAodState == null) {
             HostCapabilityRegistry.recordHookInstall(
                 HookInstallTarget.AOD_WAKE_BROKER,
@@ -189,8 +217,7 @@ internal object AodWakeBroker {
      */
     @Synchronized
     fun adoptHost(candidate: Any?, source: String) {
-        if (!shouldAdoptAodWakeReference(host, candidate)) return
-        host = candidate
+        if (!target.adoptHost(candidate)) return
         unavailableReason = null
         HookLogger.i(
             TAG,
@@ -251,7 +278,7 @@ internal object AodWakeBroker {
      * matters, and it is then reported with the reason attached.
      */
     private fun noteInstallSkip(reason: String) {
-        if (recordedInstallSkips.add(reason)) {
+        if (synchronized(this) { recordedInstallSkips.add(reason) }) {
             HookLogger.i(TAG, "AOD wake broker install skipped reason=$reason")
         }
     }
@@ -266,13 +293,19 @@ internal object AodWakeBroker {
 
     @Synchronized
     private fun noteWakeMethod(method: Method) {
-        if (fireAodStateMethod == null) fireAodStateMethod = method
+        target.offerMethod(method)
     }
+
+    private fun resolveWakeMethod(classLoader: ClassLoader): Method? = SymbolResolver.resolveMethod(
+        classLoader,
+        FEATURE_ID,
+        SymbolRequest.method(DOZE_HOST_CLASS, "fireAodState", "boolean", "java.lang.String")
+    )
 
     @Synchronized
     private fun readState(): AodWakeState = AodWakeState(
-        host = host,
-        method = fireAodStateMethod,
+        host = target.host,
+        method = target.method,
         powerManager = powerManager
     )
 

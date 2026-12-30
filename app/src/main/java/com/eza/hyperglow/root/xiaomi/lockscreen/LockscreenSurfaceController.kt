@@ -213,7 +213,12 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
     private var reverseExpectedRect: LockscreenSceneRect? = null
     private var freshnessGeneration = -1L
     private val observedViews = ArrayList<View>(4)
-    private val refreshGate = LatestFrameRequestGate()
+    private val refreshScheduler = LockscreenRefreshScheduler(
+        postFrame = ::postRefreshFrame,
+        postHandler = { mainHandler.post(it) },
+        cancelPosted = ::cancelPostedRefresh,
+        refresh = ::refreshCurrent
+    )
     private var refreshPostOwner = WeakReference<View>(null)
     private var notificationMotionView = WeakReference<ViewGroup>(null)
     private val notificationMotionTracker = LockscreenMotionChangeTracker()
@@ -226,10 +231,6 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
                 publicNoArgMethod(type, "getClipTopAmount"),
                 publicNoArgMethod(type, "getClipBottomAmount")
             )
-    }
-    private val refreshFrame = Runnable {
-        refreshPostOwner.clear()
-        if (refreshGate.consume()) refreshCurrent()
     }
     private val layoutChangeListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
         requestRefresh()
@@ -424,24 +425,19 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
         schedulePauseLingerExpiry(retainedMediaSnapshot)
     }
 
-    private fun requestRefresh() {
-        if (!refreshGate.request()) return
-        val owner = surface ?: hostRef.get()
-        // HyperOS throttles Choreographer in doze, so a dozing refresh runs on the Handler.
-        if (owner != null && owner.isAttachedToWindow && !dozeDelegated) {
-            refreshPostOwner = WeakReference(owner)
-            owner.postOnAnimation(refreshFrame)
-        } else {
-            refreshPostOwner.clear()
-            mainHandler.post(refreshFrame)
-        }
+    private fun requestRefresh() = refreshScheduler.request(dozing = dozeDelegated)
+
+    private fun postRefreshFrame(pass: Runnable): Boolean {
+        val owner = (surface ?: hostRef.get())?.takeIf { it.isAttachedToWindow } ?: return false
+        refreshPostOwner = WeakReference(owner)
+        owner.postOnAnimation(pass)
+        return true
     }
 
-    private fun cancelPendingRefresh() {
-        refreshPostOwner.get()?.removeCallbacks(refreshFrame)
+    private fun cancelPostedRefresh(pass: Runnable) {
+        refreshPostOwner.get()?.removeCallbacks(pass)
         refreshPostOwner.clear()
-        mainHandler.removeCallbacks(refreshFrame)
-        refreshGate.cancel()
+        mainHandler.removeCallbacks(pass)
     }
 
     private fun schedulePauseLingerExpiry(retained: LyricSnapshot?) {
@@ -495,14 +491,25 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
             transitionSourceActive = dozeDelegated || handoffActive &&
                 sceneRole == LinkageSceneRole.TRANSITION_SOURCE
         )
+        val eligibleSnapshot = snapshot?.takeIf {
+            canRenderLockscreen(it, allowExpired = it === retainedMediaSnapshot)
+        }
+        if (!needsLockscreenSceneRefresh(
+                snapshotEligible = eligibleSnapshot != null,
+                surfaceHidden = directSurface.visibility == View.GONE,
+                reverseAnchorPending = reverseAnchorGateActive,
+                traceEnabled = HookLogger.traceEnabled
+            )
+        ) {
+            // Bounds measured before the pause in refreshes say nothing about the next scene.
+            lastNotificationBounds = null
+            return
+        }
         val wasVisible = directSurface.visibility == View.VISIBLE && canvas.visibility == View.VISIBLE
         val layoutResult = layoutCanvas(controller, host, canvas, snapshot)
         val rect = layoutResult?.rect
         val supported = HostCapabilityRegistry.hasCapability(XiaomiCapability.LOCKSCREEN_HOST) &&
             HostCapabilityRegistry.hasCapability(XiaomiCapability.LOCKSCREEN_GEOMETRY)
-        val eligibleSnapshot = snapshot?.takeIf {
-            canRenderLockscreen(it, allowExpired = it === retainedMediaSnapshot)
-        }
         val visibilityInputs = LockscreenVisibilityInputs(
             featureEnabled = true,
             supported = supported,
@@ -629,7 +636,8 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
         }
         lyricCanvas?.setFirstFrameEvidenceKey(FULL_SCREEN_AOD_FIRST_FRAME.takeIf { active })
         lyricCanvas?.restartCadence()
-        refreshCurrent()
+        progressView?.syncCadenceIfNeeded()
+        refreshScheduler.refreshNow()
     }
 
     private fun updateDozeDrawLease(visible: Boolean, wasVisible: Boolean) {
@@ -680,10 +688,15 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
             null
         }
         val fontScale = host.resources.displayMetrics.scaledDensity / density.coerceAtLeast(0.1f)
-        val estimatedSceneHeightPx = minOf(
-            host.height * profile.maxHeightFraction,
-            estimatedLockscreenSceneHeight(profile, density, fontScale, snapshot)
-        ).roundToInt().coerceAtLeast(minHeight(host))
+        val mediaCardShiftPx = if (mediaBounds == null) 0 else lockscreenMediaCardShift(
+            profile = profile,
+            hostHeight = host.height,
+            density = density,
+            fontScale = fontScale,
+            mediaCardTop = mediaBounds.top,
+            lyricTop = clockBottom + margin,
+            mediaCardGap = mediaCardGap
+        )
         val abovePlan = if (aboveMedia && mediaBounds != null) {
             planAboveMediaRegions(
                 rootWidth = host.width,
@@ -710,21 +723,12 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
         val aboveShiftPx = if (clockAnchorValid && !notificationAdjusted && aboveMedia &&
             mediaBounds != null
         ) {
-            val requested = estimatedSceneHeightPx + mediaCardGap
-            val available = (mediaBounds.top - (clockBottom + margin) -
-                mediaCardGap - estimatedSceneHeightPx).coerceAtLeast(0)
-            minOf(requested, available)
+            mediaCardShiftPx
         } else {
             0
         }
         val pinnedBelowMedia = belowMedia && mediaBounds != null
-        val belowShiftPx = if (pinnedBelowMedia && mediaBounds != null) {
-            val requested = estimatedSceneHeightPx + mediaCardGap
-            val available = (mediaBounds.top - (clockBottom + margin)).coerceAtLeast(0)
-            minOf(requested, available)
-        } else {
-            0
-        }
+        val belowShiftPx = if (pinnedBelowMedia) mediaCardShiftPx else 0
         val shiftedMediaTop = if (!notificationAdjusted && aboveMedia && mediaBounds != null) {
             (mediaBounds.top - aboveShiftPx).coerceAtLeast(clockBottom + margin)
         } else {
@@ -802,7 +806,9 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
             else -> profile
         }
         val placement = resolveLockscreenScenePlacement(
-            effectiveProfile, freeRegion, host.height, density, fontScale, snapshot
+            effectiveProfile, freeRegion, host.height, density, fontScale, snapshot,
+            // Notifications below the scene move by its height, so an intro must not change it.
+            introKeepsLyricHeight = pinnedBelowMedia
         )
         val placed = placement.contentRect ?: run {
             layoutDiagnostic =
@@ -1340,7 +1346,7 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
         attachmentGeneration++
         LyricReserveState.clear()
         cardBackgroundView?.releaseBlur()
-        cancelPendingRefresh()
+        refreshScheduler.cancel()
         setNotificationMotionView(null)
         clearReverseAnchorGate()
         cancelFreshnessExpiry()
@@ -1441,7 +1447,10 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
             preserveAlpha = preserveAlpha,
             durationMs = durationMs,
             token = token,
-            onComplete = onComplete,
+            onComplete = { completedToken ->
+                syncSurfaceCadence()
+                onComplete(completedToken)
+            },
             additionalStartTranslationY = if (preserveAlpha) {
                 LOCKSCREEN_ENTRY_SLIDE_DP * (sceneCard?.resources?.displayMetrics?.density ?: 1f)
             } else {
@@ -1462,6 +1471,12 @@ internal object LockscreenSurfaceController : SystemUiLyricSubscriber, LinkageSu
         resetLinkageView(lyricCanvas)
         resetLinkageView(cardBackgroundView)
         resetLinkageView(progressView)
+        syncSurfaceCadence()
+    }
+
+    private fun syncSurfaceCadence() {
+        lyricCanvas?.syncCadenceIfNeeded()
+        progressView?.syncCadenceIfNeeded()
     }
 
     override fun hideForFailedTransition() {

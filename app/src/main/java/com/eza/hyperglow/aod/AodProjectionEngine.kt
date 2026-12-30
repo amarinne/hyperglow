@@ -15,6 +15,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 internal data class FallbackRefreshSession(
@@ -119,6 +123,24 @@ internal fun shouldSkipSupersededProjectionSample(
 ): Boolean = sample !== current &&
     isFreshProjectionSession(current, ProjectionSessionIdentity.from(sample), nowElapsedMs)
 
+/**
+ * Polls for a producer that went quiet, but only while a state is held. This process stays in the
+ * foreground around the clock, so an unconditional poll woke it every second with nothing playing.
+ */
+internal suspend fun expireWhileStateHeld(
+    states: Flow<SpicyBridgeState?>,
+    expireIfStale: () -> Unit
+) {
+    states.map { it != null }.distinctUntilChanged().collectLatest { held ->
+        while (held) {
+            delay(STALE_POLL_MS)
+            expireIfStale()
+        }
+    }
+}
+
+private const val STALE_POLL_MS = 1_000L
+
 object AodProjectionEngine {
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
     private var scheduler: Job? = null
@@ -130,12 +152,16 @@ object AodProjectionEngine {
     private var pendingPauseSession: ProjectionSessionIdentity? = null
     private var confirmedPauseSession: ProjectionSessionIdentity? = null
     private var sessionKey = ""
+    @Volatile
     private var lastKeepAliveAt = 0L
+    @Volatile
     private var lastKeepAliveIntent = false
     private var lastDocumentMismatch = ""
     private var lastDocumentSkew = ""
+    @Volatile
     private var lastAodEnabled: Boolean? = null
-    private var lastCustomizationPublishAt = 0L
+    @Volatile
+    private var lastCustomizationPublishAt = Long.MIN_VALUE
     private var started = false
     private var appContext: Context? = null
     private val producers = LyricProducerArbiter.Default
@@ -156,10 +182,7 @@ object AodProjectionEngine {
             producers.updates.collect(::handleState)
         }
         scope.launch {
-            while (true) {
-                delay(1_000L)
-                producers.expireIfStale()
-            }
+            expireWhileStateHeld(producers.updates) { producers.expireIfStale() }
         }
     }
 
@@ -298,10 +321,20 @@ object AodProjectionEngine {
         pendingPauseSession = session
         releaseNow(playbackActive = true)
         pauseConfirmJob = scope.launch {
-            delay(PAUSE_CONFIRM_MS)
+            val steps = pauseConfirmDelayStepsMs()
+            steps.forEachIndexed { index, stepMs ->
+                delay(stepMs)
+                if (index < steps.lastIndex && isPendingPauseConfirmation(session)) {
+                    AodStateBridge.refreshActiveHiddenState()
+                }
+            }
             confirmPause(session)
         }
     }
+
+    @Synchronized
+    private fun isPendingPauseConfirmation(session: ProjectionSessionIdentity): Boolean =
+        pendingPauseSession == session
 
     @Synchronized
     private fun confirmPause(session: ProjectionSessionIdentity) {
@@ -564,7 +597,9 @@ object AodProjectionEngine {
     ): Boolean = retainedDocument != null && currentDocument === retainedDocument && currentState == null
 
     private fun publishCustomizationIfDue(now: Long) {
-        if (now - lastCustomizationPublishAt < CUSTOMIZATION_REFRESH_MS) return
+        if (lastCustomizationPublishAt != Long.MIN_VALUE &&
+            now - lastCustomizationPublishAt < CUSTOMIZATION_REFRESH_MS
+        ) return
         val context = appContext ?: return
         lastCustomizationPublishAt = now
         AodStateBridge.publishConfiguration(
@@ -616,6 +651,22 @@ object AodProjectionEngine {
         !state.playing && state.status == "loading"
 
     internal fun pauseConfirmWindowMs(): Long = PAUSE_CONFIRM_MS
+
+    internal fun pauseConfirmDelayStepsMs(
+        windowMs: Long = PAUSE_CONFIRM_MS,
+        intervalMs: Long = KEEP_ALIVE_INTERVAL_MS
+    ): List<Long> {
+        if (windowMs <= 0L) return emptyList()
+        val cadence = intervalMs.coerceAtLeast(1L)
+        val steps = mutableListOf<Long>()
+        var remaining = windowMs
+        while (remaining > 0L) {
+            val step = minOf(remaining, cadence)
+            steps.add(step)
+            remaining -= step
+        }
+        return steps
+    }
 
     /**
      * The still-playing grace opens once per session. A producer that keeps publishing while paused

@@ -34,6 +34,7 @@ internal object LyricReserveState {
     private var stackRef: WeakReference<ViewGroup>? = null
     private var headerRef: WeakReference<View>? = null
     private val hookedMethods = Collections.synchronizedSet(mutableSetOf<String>())
+    private val layoutDepth = ThreadLocal.withInitial { 0 }
 
     fun bindModule(module: XposedModule) {
         this.module = module
@@ -76,20 +77,15 @@ internal object LyricReserveState {
 
     private fun install(stackClass: Class<*>) {
         val activeModule = module ?: return
-        var type: Class<*>? = stackClass
-        while (type != null && type != ViewGroup::class.java) {
-            for (method in type.declaredMethods) {
-                if (method.name != "onLayout" || method.parameterTypes.size != 5) continue
-                val key = "${type.name}#onLayout"
-                if (!hookedMethods.add(key)) continue
-                runCatching {
-                    HookRegistry.hook(activeModule, FEATURE_ID, method, LayoutHooker)
-                    HookLogger.i(TAG, "onLayout hook installed ${type.name}")
-                }.onFailure { error ->
-                    HookLogger.w(TAG, "onLayout hook failed ${type.name}", error)
-                }.getOrNull()
-            }
-            type = type.superclass
+        val method = resolveMostDerivedOnLayout(stackClass) ?: return
+        val key = "${method.declaringClass.name}#onLayout"
+        if (!hookedMethods.add(key)) return
+        runCatching {
+            HookRegistry.hook(activeModule, FEATURE_ID, method, LayoutHooker)
+            HookLogger.i(TAG, "onLayout hook installed ${method.declaringClass.name}")
+        }.onFailure { error ->
+            hookedMethods.remove(key)
+            HookLogger.w(TAG, "onLayout hook failed ${method.declaringClass.name}", error)
         }
     }
 
@@ -112,14 +108,46 @@ internal object LyricReserveState {
 
     private object LayoutHooker : Hooker {
         override fun intercept(chain: Chain): Any? {
-            appliedHeaderOffsetPx = 0
-            val result = chain.proceed()
             val stack = chain.thisObject as? ViewGroup
-            if (stack != null) {
-                val applied = apply(stack)
-                appliedHeaderOffsetPx = if (applied) headerOffsetPx else 0
+            val isTrackedStack = stack != null && stack === stackRef?.get()
+            if (!isTrackedStack) return chain.proceed()
+            val depth = layoutDepth.get() ?: 0
+            layoutDepth.set(depth + 1)
+            if (depth == 0) appliedHeaderOffsetPx = 0
+            return try {
+                val result = chain.proceed()
+                if (depth == 0) {
+                    val applied = apply(stack)
+                    appliedHeaderOffsetPx = if (applied) headerOffsetPx else 0
+                }
+                result
+            } finally {
+                if (depth == 0) layoutDepth.remove() else layoutDepth.set(depth)
             }
-            return result
         }
     }
 }
+
+internal fun resolveMostDerivedOnLayout(
+    stackClass: Class<*>,
+    stopBefore: Class<*> = ViewGroup::class.java
+): java.lang.reflect.Method? {
+    var type: Class<*>? = stackClass
+    while (type != null && type != stopBefore && type != Any::class.java) {
+        val match = type.declaredMethods.firstOrNull { method ->
+            method.name == "onLayout" &&
+                method.parameterTypes.contentEquals(ON_LAYOUT_PARAM_TYPES)
+        }
+        if (match != null) return match
+        type = type.superclass
+    }
+    return null
+}
+
+private val ON_LAYOUT_PARAM_TYPES: Array<Class<*>> = arrayOf(
+    java.lang.Boolean.TYPE,
+    java.lang.Integer.TYPE,
+    java.lang.Integer.TYPE,
+    java.lang.Integer.TYPE,
+    java.lang.Integer.TYPE
+)

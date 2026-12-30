@@ -190,6 +190,52 @@ class AodStateWireCodecTest {
     }
 
     @Test
+    fun secondLineInvalidRangesConfidenceAndBudgetOverflowFailClosed() {
+        val validSecond = AodStateWireSecondLine(
+            text = "second",
+            romanized = "rom",
+            translated = "tr",
+            alignedRight = false,
+            lineStartMs = 15L,
+            lineEndMs = 25L,
+            words = listOf(AodStateWireWord("sec", "", 15L, 25L, false, 0, 3)),
+            ruby = listOf(AodStateWireRuby(0, 3, "r")),
+            layoutGroups = listOf(AodStateWireLayoutGroup(0, 6, "word", true, 0.5)),
+            sourceRowOrdinal = 1
+        )
+        val base = snapshotValue().copy(sourceRowOrdinal = 0, secondLine = validSecond)
+        assertTrue(AodStateWireCodec.encode(snapshotMessage(base)) != null)
+
+        val invalidSeconds = listOf(
+            validSecond.copy(text = " second "),
+            validSecond.copy(romanized = "rom\uD83D"),
+            validSecond.copy(words = listOf(AodStateWireWord("sec", "", 15L, 1_001L, false, 0, 3))),
+            validSecond.copy(words = listOf(AodStateWireWord("sec", "", 15L, 25L, false, 0, 9))),
+            validSecond.copy(ruby = listOf(AodStateWireRuby(0, 9, "r"))),
+            validSecond.copy(ruby = listOf(AodStateWireRuby(2, 2, "r"))),
+            validSecond.copy(layoutGroups = listOf(AodStateWireLayoutGroup(0, 9, "word", true, 0.5))),
+            validSecond.copy(layoutGroups = listOf(AodStateWireLayoutGroup(0, 6, "word", true, Double.NaN)))
+        )
+        invalidSeconds.forEach { bad ->
+            assertNull(AodStateWireCodec.encode(snapshotMessage(base.copy(secondLine = bad))))
+        }
+
+        // Combined primary + secondLine UTF-8 bytes exceeding the 48 KiB aggregate budget must be
+        // rejected at encode time instead of producing a body that decode() rejects.
+        val heavyPrimaryWords = List(50) {
+            AodStateWireWord("p".repeat(500), "", 10L, 20L, false, -1, -1)
+        }
+        val heavySecondWords = List(50) {
+            AodStateWireWord("s".repeat(500), "", 15L, 25L, false, -1, -1)
+        }
+        val budgetOverflow = base.copy(
+            words = heavyPrimaryWords,
+            secondLine = validSecond.copy(words = heavySecondWords)
+        )
+        assertNull(AodStateWireCodec.encode(snapshotMessage(budgetOverflow)))
+    }
+
+    @Test
     fun concurrentSecondLineRoundTrips() {
         val snapshot = snapshotMessage(
             value = snapshotValue().copy(

@@ -81,6 +81,19 @@ class LyricProducerArbiterTest {
     }
 
     @Test
+    fun startingWithNonDefaultSourceStartsIncomingProducerOnce() {
+        val spicy = producer(LyricSource.SPICY)
+        val other = producer(OTHER)
+        val arbiter = LyricProducerArbiter(listOf(spicy, other))
+
+        arbiter.start(OTHER)
+
+        assertEquals(OTHER, arbiter.activeSource)
+        assertEquals(listOf("stop"), spicy.calls)
+        assertEquals(listOf("start"), other.calls)
+    }
+
+    @Test
     fun selectingAnAbsentSourceLeavesTheActiveOneRunning() {
         val spicy = producer(LyricSource.SPICY)
         val arbiter = LyricProducerArbiter(listOf(spicy))

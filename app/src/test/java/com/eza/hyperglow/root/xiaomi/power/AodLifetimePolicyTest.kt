@@ -49,6 +49,19 @@ class AodLifetimePolicyTest {
     }
 
     @Test
+    fun newSongWakesOnlyWhileKeepaliveIsWanted() {
+        fun wakes(keepAlive: Boolean, retry: Boolean = false, resume: Boolean = false) =
+            shouldDispatchAodWake(newSignal = true, keepAlive, forceRetry = retry, resumeWake = resume)
+
+        assertTrue(wakes(keepAlive = true))
+        assertFalse(wakes(keepAlive = false))
+        // Pressing play again is the user's own request and keeps its wake.
+        assertTrue(wakes(keepAlive = false, resume = true))
+        assertFalse(shouldDispatchAodWake(false, true, forceRetry = false, resumeWake = false))
+        assertTrue(shouldDispatchAodWake(false, true, forceRetry = true, resumeWake = false))
+    }
+
+    @Test
     fun rejectedWakeStillConsumesIdentityBeforeOneDetachedRetry() {
         // The broker result does not define identity. A rejected first request must not become a
         // fresh normal request on every heartbeat; only the separate detached retry may re-arm it.

@@ -1,5 +1,7 @@
 package com.eza.hyperglow.root.aod
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.content.Context
 import android.hardware.display.DisplayManager
 import android.os.Handler
@@ -90,8 +92,8 @@ internal object AodSurfaceController : SystemUiLyricSubscriber {
     private var canvasPaddingPortraitYPercent = 2f
     private var canvasPaddingLandscapeXPercent = 2f
     private var canvasPaddingLandscapeYPercent = 2f
-    private var orientationFadeActive = false
-    private var lastOrientationStep = 0
+    private val orientationTransition = AodOrientationTransition()
+    private val lastOrientationStep: Int get() = orientationTransition.targetStep
     private var lastLogicalPadX = 0
     private var lastLogicalPadY = 0
     private var fullscreenBurnInActive = false
@@ -100,8 +102,7 @@ internal object AodSurfaceController : SystemUiLyricSubscriber {
     private var fullscreenBurnInOffset = FullscreenBurnInOffset.ZERO
 
     private var displayManager: DisplayManager? = null
-    private var observedDisplayId = -1
-    private var lastObservedDisplayState = -1
+    private var observedDisplay = AodObservedDisplay()
 
     private var initialRevealPending = true
     private var initialRevealActive = false
@@ -137,7 +138,7 @@ internal object AodSurfaceController : SystemUiLyricSubscriber {
                 return
             }
             // A dark panel cannot burn in, and a redraw would only take a wake lock for it.
-            if (lastObservedDisplayState != Display.STATE_OFF) {
+            if (observedDisplay.state != Display.STATE_OFF) {
                 fullscreenBurnInStep = (fullscreenBurnInStep + 1) % fullscreenBurnInStepCount()
                 if (applyFullscreenBurnInOffset(root, directSurface, invalidate = true)) {
                     host.presentStaticFrame(root)
@@ -160,17 +161,22 @@ internal object AodSurfaceController : SystemUiLyricSubscriber {
         override fun onDisplayRemoved(displayId: Int) = Unit
 
         override fun onDisplayChanged(displayId: Int) {
-            if (displayId != observedDisplayId) return
             val display = rootRef.get()?.display ?: return
-            val state = display.state
-            val changed = state != lastObservedDisplayState
-            if (changed) {
-                lastObservedDisplayState = state
-                HookLogger.i(TAG, "AOD root display state=$state displayId=$displayId")
+            val outcome = resolveAodDisplayChange(
+                observedDisplay,
+                eventDisplayId = displayId,
+                rootDisplayId = display.displayId,
+                rootDisplayState = display.state
+            )
+            observedDisplay = outcome.observed
+            if (!outcome.matched) return
+            if (outcome.stateChanged) {
+                HookLogger.i(TAG, "AOD root display state=${outcome.observed.state} displayId=$displayId")
             }
-            activeHost?.onDisplayStateChanged(state)
+            activeHost?.onDisplayStateChanged(outcome.observed.state)
             handleDisplayRotation(display.rotation)
-            if (changed) scheduleLayoutUpdate()
+            if (outcome.syncCadence) lyricCanvas?.syncCadenceIfNeeded()
+            if (outcome.stateChanged) scheduleLayoutUpdate()
         }
     }
 
@@ -253,6 +259,7 @@ internal object AodSurfaceController : SystemUiLyricSubscriber {
             if (active) {
                 initialRevealPending = false
                 finishInitialReveal()
+                cancelOrientationFadeAndCommit()
             }
             lyricCanvas?.setHandoffActive(active)
         }
@@ -336,6 +343,7 @@ internal object AodSurfaceController : SystemUiLyricSubscriber {
                 val generation = attachmentGeneration
                 root.post {
                     if (generation == attachmentGeneration && rootRef.get() === root) {
+                        refreshObservedDisplay(root)
                         hostAdapter.onPostAttachReplay(root)
                         val laidOut = layoutSurface(root, directSurface, hostAdapter)
                         HookLogger.i(
@@ -631,12 +639,13 @@ internal object AodSurfaceController : SystemUiLyricSubscriber {
         val host = activeHost
         host?.onSurfaceHidden(renderable = renderable)
         resetFullscreenBurnIn()
-        updateOrientationMonitor()
         finishInitialReveal(updateGuard = false)
-        surface?.animate()?.cancel()
-        surface?.alpha = 1f
         val wasVisible = surface?.visibility == View.VISIBLE
         surface?.visibility = View.GONE
+        updateOrientationMonitor()
+        cancelOrientationFadeAndCommit()
+        surface?.animate()?.cancel()
+        surface?.alpha = 1f
         lyricCanvas?.stop()
         lyricCanvas?.visibility = View.GONE
         spicyAnimationView?.stop()
@@ -660,8 +669,9 @@ internal object AodSurfaceController : SystemUiLyricSubscriber {
         canvasPaddingPortraitYPercent = 2f
         canvasPaddingLandscapeXPercent = 2f
         canvasPaddingLandscapeYPercent = 2f
-        orientationFadeActive = false
-        lastOrientationStep = 0
+        surface?.animate()?.setListener(null)
+        surface?.animate()?.cancel()
+        orientationTransition.reset()
         lastLogicalPadX = 0
         lastLogicalPadY = 0
         resetFullscreenBurnIn()
@@ -679,8 +689,7 @@ internal object AodSurfaceController : SystemUiLyricSubscriber {
         previousRoot?.removeOnLayoutChangeListener(layoutChangeListener)
         displayManager?.unregisterDisplayListener(displayListener)
         displayManager = null
-        observedDisplayId = -1
-        lastObservedDisplayState = -1
+        observedDisplay = AodObservedDisplay()
         surface?.let { directSurface ->
             previousRoot?.overlay?.remove(directSurface)
             (directSurface.parent as? ViewGroup)?.removeView(directSurface)
@@ -738,7 +747,7 @@ internal object AodSurfaceController : SystemUiLyricSubscriber {
             } else {
                 0
             }
-            if (lastOrientationStep != step) applyCanvasOrientation(step)
+            if (orientationTransition.needsUpdate(step)) applyCanvasOrientation(step)
         }
     }
 
@@ -769,29 +778,172 @@ internal object AodSurfaceController : SystemUiLyricSubscriber {
     }
 
     private fun applyCanvasOrientation(step: Int) {
-        if (lastOrientationStep == step) return
         val directSurface = surface ?: return
         val root = rootRef.get() ?: return
         val host = activeHost ?: return
         val canvas = lyricCanvas ?: return
-        lastOrientationStep = step
-        HookLogger.i(TAG, "AOD canvas orientation step=$step")
-        directSurface.animate().cancel()
-        directSurface.animate().alpha(0f).setDuration(ORIENTATION_FADE_OUT_MS)
-            .withEndAction {
-                if (surface !== directSurface || rootRef.get() !== root ||
-                    activeHost !== host || lyricCanvas !== canvas
-                ) return@withEndAction
-                applyCanvasBounds(canvas, step)
-                orientationFadeActive = true
-                layoutSurface(root, directSurface, host)
-                orientationFadeActive = false
-                applyCanvasPresentation()
-                centerLandscapeCanvas()
-                directSurface.alpha = 0f
+        val allowFade = directSurface.visibility == View.VISIBLE &&
+            !initialRevealPending && !initialRevealActive &&
+            !host.isHandoffActive() && !host.holdsSurfaceAlpha()
+        val hadOrientationFade = orientationTransition.fadeActive
+        when (val action = orientationTransition.request(step, allowFade = allowFade)) {
+            AodOrientationAction.None -> return
+            is AodOrientationAction.ApplyImmediately -> {
+                HookLogger.i(TAG, "AOD canvas orientation step=${action.step} immediate=true")
+                if (hadOrientationFade) {
+                    directSurface.animate().setListener(null)
+                    directSurface.animate().cancel()
+                }
+                commitCanvasOrientation(
+                    root = root,
+                    directSurface = directSurface,
+                    host = host,
+                    canvas = canvas,
+                    step = action.step,
+                    relayout = directSurface.visibility == View.VISIBLE
+                )
+            }
+            is AodOrientationAction.Fade -> {
+                HookLogger.i(TAG, "AOD canvas orientation step=${action.step}")
+                directSurface.animate().setListener(null)
                 directSurface.animate().cancel()
-                directSurface.animate().alpha(1f).setDuration(ORIENTATION_FADE_IN_MS).start()
-            }.start()
+                directSurface.animate().alpha(0f).setDuration(ORIENTATION_FADE_OUT_MS)
+                    .setListener(object : AnimatorListenerAdapter() {
+                        private var cancelled = false
+
+                        override fun onAnimationCancel(animation: Animator) {
+                            cancelled = true
+                            directSurface.animate().setListener(null)
+                            handleExternalOrientationCancel(
+                                token = action.token,
+                                root = root,
+                                directSurface = directSurface,
+                                host = host,
+                                canvas = canvas
+                            )
+                        }
+
+                        override fun onAnimationEnd(animation: Animator) {
+                            directSurface.animate().setListener(null)
+                            if (cancelled) return
+                            if (surface !== directSurface || rootRef.get() !== root ||
+                                activeHost !== host || lyricCanvas !== canvas ||
+                                !orientationTransition.commitFadeOut(action.token)
+                            ) return
+                            commitCanvasOrientation(
+                                root = root,
+                                directSurface = directSurface,
+                                host = host,
+                                canvas = canvas,
+                                step = action.step,
+                                relayout = true
+                            )
+                            val surfaceAttached = surface === directSurface &&
+                                rootRef.get() === root &&
+                                activeHost === host &&
+                                lyricCanvas === canvas
+                            when (
+                                orientationTransition.resolvePostFadeOut(
+                                    expectedToken = action.token,
+                                    surfaceAttached = surfaceAttached,
+                                    surfaceVisible = directSurface.visibility == View.VISIBLE,
+                                    handoffActive = host.isHandoffActive(),
+                                    initialRevealActive = initialRevealActive,
+                                    hostHoldsAlpha = host.holdsSurfaceAlpha()
+                                )
+                            ) {
+                                AodFadeOutEndOutcome.ABORT_RESTORE_ALPHA -> {
+                                    directSurface.alpha = 1f
+                                    return
+                                }
+                                AodFadeOutEndOutcome.ABORT_KEEP_ALPHA -> return
+                                AodFadeOutEndOutcome.START_FADE_IN -> Unit
+                            }
+                            directSurface.alpha = 0f
+                            directSurface.animate().cancel()
+                            directSurface.animate().alpha(1f).setDuration(ORIENTATION_FADE_IN_MS)
+                                .setListener(object : AnimatorListenerAdapter() {
+                                    private var fadeInCancelled = false
+
+                                    override fun onAnimationCancel(animation: Animator) {
+                                        fadeInCancelled = true
+                                        directSurface.animate().setListener(null)
+                                        orientationTransition.cancelIfToken(action.token)
+                                    }
+
+                                    override fun onAnimationEnd(animation: Animator) {
+                                        directSurface.animate().setListener(null)
+                                        if (!fadeInCancelled) {
+                                            orientationTransition.finishFadeIn(action.token)
+                                        }
+                                    }
+                                }).start()
+                        }
+                    }).start()
+            }
+        }
+    }
+
+    private fun handleExternalOrientationCancel(
+        token: Long,
+        root: ViewGroup,
+        directSurface: View,
+        host: AodHostAdapter,
+        canvas: AodLyricCanvasView
+    ) {
+        val pendingStep = orientationTransition.cancelIfToken(token) ?: return
+        if (surface !== directSurface || rootRef.get() !== root ||
+            activeHost !== host || lyricCanvas !== canvas
+        ) return
+        commitCanvasOrientation(
+            root = root,
+            directSurface = directSurface,
+            host = host,
+            canvas = canvas,
+            step = pendingStep,
+            relayout = false
+        )
+    }
+
+    /**
+     * Stops an in-flight orientation fade and commits its pending step without a relayout. Other
+     * animations on the surface are left alone. Returns whether a fade was active.
+     */
+    private fun cancelOrientationFadeAndCommit(): Boolean {
+        val hadFade = orientationTransition.fadeActive
+        val pendingStep = orientationTransition.cancelAndCommitPending()
+        val directSurface = surface ?: return hadFade
+        if (hadFade) {
+            directSurface.animate().setListener(null)
+            directSurface.animate().cancel()
+        }
+        pendingStep ?: return hadFade
+        val root = rootRef.get() ?: return hadFade
+        val host = activeHost ?: return hadFade
+        val canvas = lyricCanvas ?: return hadFade
+        commitCanvasOrientation(
+            root = root,
+            directSurface = directSurface,
+            host = host,
+            canvas = canvas,
+            step = pendingStep,
+            relayout = false
+        )
+        return hadFade
+    }
+
+    private fun commitCanvasOrientation(
+        root: ViewGroup,
+        directSurface: View,
+        host: AodHostAdapter,
+        canvas: AodLyricCanvasView,
+        step: Int,
+        relayout: Boolean
+    ) {
+        applyCanvasBounds(canvas, step)
+        if (relayout) layoutSurface(root, directSurface, host)
+        applyCanvasPresentation()
+        centerLandscapeCanvas()
     }
 
     private fun applyCanvasBounds(canvas: AodLyricCanvasView, step: Int) {
@@ -971,6 +1123,7 @@ internal object AodSurfaceController : SystemUiLyricSubscriber {
         initialRevealActive = true
         initialRevealStartedAt = SystemClock.elapsedRealtime()
         initialRevealDurationMs = durationMs.coerceIn(150L, 600L)
+        cancelOrientationFadeAndCommit()
         directSurface.animate().cancel()
         directSurface.alpha = 0f
         host.cancelRevealFrame(directSurface, initialRevealFrame)
@@ -1043,6 +1196,7 @@ internal object AodSurfaceController : SystemUiLyricSubscriber {
         directSurface: View,
         host: AodHostAdapter
     ): Boolean {
+        refreshObservedDisplay(root)
         if (!hasUsableAodRootSize(root.width, root.height)) {
             failClosedLayout(directSurface, "root=${root.width}x${root.height}")
             return false
@@ -1153,7 +1307,7 @@ internal object AodSurfaceController : SystemUiLyricSubscriber {
         }
         host.onBeforeVisibilitySync(directSurface)
         if (!host.isHandoffActive() && !initialRevealActive && !host.holdsSurfaceAlpha() &&
-            !orientationFadeActive
+            !orientationTransition.fadeActive
         ) {
             directSurface.alpha = 1f
         }
@@ -1206,15 +1360,30 @@ internal object AodSurfaceController : SystemUiLyricSubscriber {
     private fun observeDisplayState(root: ViewGroup) {
         displayManager?.unregisterDisplayListener(displayListener)
         displayManager = root.context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
-        observedDisplayId = root.display?.displayId ?: -1
-        lastObservedDisplayState = root.display?.state ?: -1
+        observedDisplay = AodObservedDisplay(
+            displayId = root.display?.displayId ?: -1,
+            state = root.display?.state ?: -1
+        )
         displayManager?.registerDisplayListener(displayListener, mainHandler)
         HookLogger.i(
             TAG,
-            "AOD root display observer registered displayId=$observedDisplayId " +
-                "state=$lastObservedDisplayState"
+            "AOD root display observer registered displayId=${observedDisplay.displayId} " +
+                "state=${observedDisplay.state}"
         )
-        activeHost?.onDisplayStateChanged(lastObservedDisplayState)
+        activeHost?.onDisplayStateChanged(observedDisplay.state)
+    }
+
+    private fun refreshObservedDisplay(root: ViewGroup) {
+        if (observedDisplay.displayId >= 0) return
+        val display = root.display ?: return
+        observedDisplay = AodObservedDisplay(display.displayId, display.state)
+        HookLogger.i(
+            TAG,
+            "AOD root display observer resolved displayId=${observedDisplay.displayId} " +
+                "state=${observedDisplay.state}"
+        )
+        activeHost?.onDisplayStateChanged(observedDisplay.state)
+        lyricCanvas?.syncCadenceIfNeeded()
     }
 
     private fun traceLayoutBlock(reason: String) {
@@ -1227,6 +1396,9 @@ internal object AodSurfaceController : SystemUiLyricSubscriber {
     private fun failClosedLayout(directSurface: View, reason: String) {
         traceLayoutBlock(reason)
         directSurface.visibility = View.GONE
+        // Only an orientation fade is ours to cancel here. Cancelling a linkage handoff animation
+        // would drop its completion and strand the transition until the failed-target timeout.
+        if (cancelOrientationFadeAndCommit()) directSurface.alpha = 1f
         lyricCanvas?.stop()
         lyricCanvas?.visibility = View.GONE
         spicyAnimationView?.stop()
@@ -1263,7 +1435,9 @@ internal object AodSurfaceController : SystemUiLyricSubscriber {
         if (lyricCanvas?.visibility != View.VISIBLE && spicyAnimationView?.visibility != View.VISIBLE) {
             return false
         }
-        return host.isHandoffActive() || initialRevealActive ||
+        // The orientation fade passes through zero alpha; releasing the draw wake there would let the
+        // panel suspend before the fade-in is presented.
+        return host.isHandoffActive() || initialRevealActive || orientationTransition.fadeActive ||
             effectiveSurfaceAlpha(directSurface) > EFFECTIVE_ALPHA_THRESHOLD
     }
 
@@ -1314,4 +1488,62 @@ internal object AodSurfaceController : SystemUiLyricSubscriber {
     private const val MAX_ALPHA_CHAIN_DEPTH = 6
     private val DEFAULT_AOD_PROFILE = SceneCompiler.compile(SceneCompiler.safeDefaultDocument())
         .profiles.getValue(SceneCompiler.SURFACE_AOD)
+}
+
+internal data class AodObservedDisplay(
+    val displayId: Int = -1,
+    val state: Int = -1
+)
+
+internal data class AodDisplayChangeOutcome(
+    val observed: AodObservedDisplay,
+    val matched: Boolean,
+    val stateChanged: Boolean,
+    val syncCadence: Boolean
+)
+
+/**
+ * Resolves a display-change callback against the AOD root's current display.
+ *
+ * When the root attaches before its window has a display, the initial display ID is -1; once the
+ * root exposes a display, that ID becomes the observed target so later display events are not
+ * dropped. Every matching event requests a cadence sync even when the sampled state equals the last
+ * observed one, because a quick panel off/on flicker can stop the canvas loop before the callback
+ * reads the restored state.
+ */
+internal fun resolveAodDisplayChange(
+    current: AodObservedDisplay,
+    eventDisplayId: Int,
+    rootDisplayId: Int?,
+    rootDisplayState: Int?
+): AodDisplayChangeOutcome {
+    val resolvedId = rootDisplayId?.takeIf { it >= 0 } ?: current.displayId
+    if (resolvedId < 0) {
+        return AodDisplayChangeOutcome(
+            observed = current,
+            matched = false,
+            stateChanged = false,
+            syncCadence = false
+        )
+    }
+    if (eventDisplayId != resolvedId) {
+        return AodDisplayChangeOutcome(
+            observed = if (resolvedId != current.displayId) {
+                current.copy(displayId = resolvedId)
+            } else {
+                current
+            },
+            matched = false,
+            stateChanged = false,
+            syncCadence = false
+        )
+    }
+    val nextState = rootDisplayState ?: current.state
+    val stateChanged = nextState != current.state
+    return AodDisplayChangeOutcome(
+        observed = AodObservedDisplay(displayId = resolvedId, state = nextState),
+        matched = true,
+        stateChanged = stateChanged,
+        syncCadence = true
+    )
 }

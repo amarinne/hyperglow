@@ -1,5 +1,6 @@
 package com.eza.hyperglow.diagnostics
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -161,6 +162,13 @@ internal class DiagnosticUploader(private val endpoint: String) {
             connectionRef.get()?.disconnect()
             future.cancel(true)
             DiagnosticUploadResult.Failure(DiagnosticUploadResult.Failure.Kind.TIMEOUT)
+        } catch (interrupted: InterruptedException) {
+            connectionRef.get()?.disconnect()
+            future.cancel(true)
+            Thread.currentThread().interrupt()
+            throw CancellationException("Diagnostic upload cancelled").apply {
+                initCause(interrupted)
+            }
         } catch (_: Exception) {
             DiagnosticUploadResult.Failure(DiagnosticUploadResult.Failure.Kind.NETWORK)
         } finally {

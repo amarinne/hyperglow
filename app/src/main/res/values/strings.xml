@@ -61,7 +61,7 @@
     <string name="summary_unavailable_systemui_version">Unavailable on this System UI version.</string>
     <string name="summary_show_aod_eligible">Lyrics appear during eligible playback.</string>
     <string name="summary_show_lockscreen_eligible">Lyrics appear during eligible playback.</string>
-    <string name="summary_show_lockscreen_unsupported">Requires a supported lock-screen layout.</string>
+    <string name="summary_show_lockscreen_unsupported">Requires a supported lock screen layout.</string>
     <string name="surface_settings_disabled">Lyrics are disabled</string>
     <string name="surface_settings_disabled_summary">Turn on the switch above to configure this surface.</string>
 
@@ -138,9 +138,8 @@
     <string name="runtime_configured_unavailable">Configured on, but this profile cannot run %1$s lyrics.</string>
     <string name="runtime_unavailable">Unavailable on this System UI profile.</string>
     <string name="surface_aod">AOD</string>
-    <string name="surface_lockscreen">lock screen</string>
+    <string name="surface_lockscreen">Lock screen</string>
 
-    <string name="duration_clear_immediately">Clear immediately</string>
     <string name="duration_n_seconds">%1$d seconds</string>
     <string name="duration_5_seconds">5 seconds</string>
     <string name="duration_10_seconds">10 seconds</string>

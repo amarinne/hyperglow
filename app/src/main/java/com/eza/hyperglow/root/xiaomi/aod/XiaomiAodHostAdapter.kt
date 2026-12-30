@@ -410,7 +410,6 @@ internal object XiaomiAodHostAdapter : AodHostAdapter, LinkageSurface {
         attachmentGeneration++
         restoreStockContent()
         AodPositionHook.setSuppressActive(false)
-        AodPositionHook.setHoldStockPosition(false)
         mainHandler.removeCallbacks(geometryUpdate)
         mainHandler.removeCallbacks(stockMotionSettleTimeout)
         mainHandler.removeCallbacks(managedBurnInStart)
@@ -468,7 +467,6 @@ internal object XiaomiAodHostAdapter : AodHostAdapter, LinkageSurface {
         burnInIntervalMs = snapshot.burnInIntervalMs
         val suppress = snapshot.suppressStockAodContent
         AodPositionHook.setSuppressActive(suppress)
-        AodPositionHook.setHoldStockPosition(!suppress && renderable)
         if (burnInScheduleChanged) managedPositionUnavailable = false
         setStockWidgetControlActive(
             !suppress &&
@@ -498,7 +496,10 @@ internal object XiaomiAodHostAdapter : AodHostAdapter, LinkageSurface {
     }
 
     override fun onSurfaceHidden(renderable: Boolean) {
-        if (!renderable) setStockWidgetControlActive(false)
+        if (!renderable) {
+            cancelStockMotionTransition(resetAlpha = false)
+            setStockWidgetControlActive(false)
+        }
         restoreStockContent()
     }
 
@@ -879,6 +880,7 @@ internal object XiaomiAodHostAdapter : AodHostAdapter, LinkageSurface {
             stockMotionRevealPending = false
             positionUpdates.clearPendingReveal()
             mainHandler.removeCallbacks(stockMotionSettleTimeout)
+            cancelStockMotionTransition(resetAlpha = false)
             setStockWidgetControlActive(false)
             resetLinkageView(callbacks?.currentSurface())
         }

@@ -45,8 +45,7 @@ class SettingsSessionTest {
 
         override suspend fun publish(
             config: AodRenderConfig,
-            document: CustomizationDocument,
-            diagnosticLogging: Boolean
+            document: CustomizationDocument
         ) {
             published += document
         }
@@ -212,7 +211,7 @@ class SettingsSessionTest {
     }
 
     @Test
-    fun failedFlushLeavesDirtyFlagsSetSoNextMutationRetriesPersistence() = runTest {
+    fun mutationAfterAFailedFlushPersistsAndPublishes() = runTest {
         val store = RecordingStore().apply { failDocumentPersist = true }
         val session = createSession(store)
 
@@ -467,5 +466,93 @@ class SettingsSessionTest {
         assertEquals(0, store.published.size)
         // The pre-dispose edit stays in memory; nothing further is accepted or flushed.
         assertEquals(105, session.document.value.aodTextSize())
+    }
+
+    @Test
+    fun rolledBackDocumentIsNotRewrittenByALaterConfigEdit() = runTest {
+        val store = RecordingStore().apply { failDocumentPersist = true }
+        val session = createSession(store)
+        session.setTextSize(120)
+        advanceTimeBy(SETTINGS_FLUSH_DEBOUNCE_MS + 10_000)
+
+        // The document store still fails, but this edit does not touch the document.
+        session.updateConfig { it.copy(keepAwake = false) }
+        assertTrue(session.flushNow())
+
+        assertEquals(false, store.persistedConfigs.single().keepAwake)
+        assertFalse(session.config.value.keepAwake)
+        assertEquals(0, store.published.size)
+        session.dispose()
+    }
+
+    @Test
+    fun nonPublishingConfigEditDuringDocumentPersistStillPublishesDocumentOnFollowUp() = runTest {
+        val store = RecordingStore().apply { documentPersistDelayMs = 500L }
+        val session = createSession(store)
+
+        session.setTextSize(130)
+        advanceTimeBy(SETTINGS_FLUSH_DEBOUNCE_MS + 1)
+
+        // A non-publishing config edit lands while the document flush is suspended.
+        session.updateConfig { it.copy(keepAwake = false) }
+        advanceTimeBy(10_000)
+
+        assertEquals(130, store.persistedDocuments.last().aodTextSize())
+        assertEquals(listOf(false), store.persistedConfigs.map { it.keepAwake })
+        assertEquals(
+            "The persisted document must still publish to SystemUI after a non-publishing edit",
+            listOf(130),
+            store.published.map { it.aodTextSize() }
+        )
+        session.dispose()
+    }
+
+    @Test
+    fun legacyMirrorWritesDuetEnabledAlongsideSurfaceFields() {
+        val booleans = LinkedHashMap<String, Boolean>()
+        val ints = LinkedHashMap<String, Int>()
+        val strings = LinkedHashMap<String, String?>()
+        val editor = object : android.content.SharedPreferences.Editor {
+            override fun putString(key: String?, value: String?): android.content.SharedPreferences.Editor =
+                apply { if (key != null) strings[key] = value }
+            override fun putStringSet(key: String?, values: MutableSet<String>?) = this
+            override fun putInt(key: String?, value: Int): android.content.SharedPreferences.Editor =
+                apply { if (key != null) ints[key] = value }
+            override fun putLong(key: String?, value: Long) = this
+            override fun putFloat(key: String?, value: Float) = this
+            override fun putBoolean(key: String?, value: Boolean): android.content.SharedPreferences.Editor =
+                apply { if (key != null) booleans[key] = value }
+            override fun remove(key: String?) = this
+            override fun clear() = this
+            override fun commit(): Boolean = true
+            override fun apply() = Unit
+        }
+        val base = SceneCompiler.safeDefaultDocument()
+        val updated = base.copy(
+            profiles = base.profiles + (
+                SceneCompiler.SURFACE_AOD to base.profiles.getValue(SceneCompiler.SURFACE_AOD)
+                    .copy(duetEnabled = false, adaptiveSectioning = false)
+                )
+        )
+
+        applyLegacyMirrorTo(editor, updated)
+
+        assertEquals(false, booleans[com.eza.hyperglow.aod.AodRenderPreferences.DUET_ENABLED])
+        assertEquals(false, booleans[com.eza.hyperglow.aod.AodRenderPreferences.ADAPTIVE_SECTIONING])
+        assertEquals(true, booleans[com.eza.hyperglow.aod.AodRenderPreferences.AOD_ENABLED])
+        assertEquals(false, booleans[com.eza.hyperglow.aod.AodRenderPreferences.LOCKSCREEN_ENABLED])
+    }
+
+    @Test
+    fun targetThatLandedIsPublishedWhenAnotherTargetFails() = runTest {
+        val store = RecordingStore().apply { failDiagnosticPersist = true }
+        val session = createSession(store)
+        session.setTextSize(120)
+        session.setDiagnosticLogging(true)
+        assertFalse(session.flushNow())
+
+        assertEquals(listOf(120), store.published.map { it.aodTextSize() })
+        assertFalse(session.diagnosticLogging.value)
+        session.dispose()
     }
 }

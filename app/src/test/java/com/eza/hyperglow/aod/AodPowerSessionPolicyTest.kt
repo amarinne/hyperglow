@@ -95,4 +95,45 @@ class AodPowerSessionPolicyTest {
         assertFalse(policy.resolve(first.copy(aodEnabled = false), 1_000L, false).keepAlive)
         assertFalse(policy.resolve(first.copy(playing = false), 1_000L, false).keepAlive)
     }
+
+    @Test
+    fun unsyncedSongDoesNotSpendTheFiniteDurationOnceItsLeaseEnds() {
+        val policy = AodPowerSessionPolicy(songChangeLeaseMs = 8_000L)
+        val bounded = first.copy(keepAliveDurationMs = 300_000L)
+        assertTrue(policy.resolve(bounded, 0L, persistentKeepAlive = false).keepAlive)
+        assertFalse(policy.resolve(bounded, 8_000L, persistentKeepAlive = false).keepAlive)
+        assertFalse(policy.resolve(bounded, 299_000L, persistentKeepAlive = false).keepAlive)
+
+        val synced = bounded.copy(session = ProjectionSessionIdentity("producer", 2, "track:2"))
+        assertTrue(policy.resolve(synced, 300_000L, persistentKeepAlive = true).keepAlive)
+        // 8 s of lease were really held, so 292 s remain.
+        assertTrue(policy.resolve(synced, 591_999L, persistentKeepAlive = true).keepAlive)
+        assertFalse(policy.resolve(synced, 592_000L, persistentKeepAlive = true).keepAlive)
+    }
+
+    @Test
+    fun unsyncedSongDoesNotRefillASpentDuration() {
+        val policy = AodPowerSessionPolicy(songChangeLeaseMs = 8_000L)
+        val bounded = first.copy(keepAliveDurationMs = 300_000L)
+        assertTrue(policy.resolve(bounded, 0L, persistentKeepAlive = true).keepAlive)
+        assertFalse(policy.resolve(bounded, 300_000L, persistentKeepAlive = true).keepAlive)
+
+        val unsynced = bounded.copy(session = ProjectionSessionIdentity("producer", 2, "track:2"))
+        assertFalse(policy.resolve(unsynced, 301_000L, persistentKeepAlive = false).keepAlive)
+        assertFalse(policy.resolve(unsynced, 320_000L, persistentKeepAlive = false).keepAlive)
+        val synced = bounded.copy(session = ProjectionSessionIdentity("producer", 3, "track:3"))
+        assertFalse(policy.resolve(synced, 330_000L, persistentKeepAlive = true).keepAlive)
+    }
+
+    @Test
+    fun leaseCountsOnlyToItsEndWhenNoDecisionArrivesUntilMuchLater() {
+        val policy = AodPowerSessionPolicy(songChangeLeaseMs = 8_000L)
+        val bounded = first.copy(keepAliveDurationMs = 300_000L)
+        assertTrue(policy.resolve(bounded, 0L, persistentKeepAlive = false).keepAlive)
+
+        val synced = bounded.copy(session = ProjectionSessionIdentity("producer", 2, "track:2"))
+        assertTrue(policy.resolve(synced, 400_000L, persistentKeepAlive = true).keepAlive)
+        assertTrue(policy.resolve(synced, 691_999L, persistentKeepAlive = true).keepAlive)
+        assertFalse(policy.resolve(synced, 692_000L, persistentKeepAlive = true).keepAlive)
+    }
 }

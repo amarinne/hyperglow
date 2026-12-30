@@ -181,4 +181,21 @@ class GenerationBoundLatestTest {
         wakeSignal = 1L,
         playbackActive = true
     )
+
+    @Test
+    fun olderMessageNeverReplacesANewerPendingOne() {
+        assertFalse(shouldReplacePendingState(hidden(revision = 21L), hidden(revision = 20L)))
+        assertFalse(shouldReplacePendingState(keepAlive(revision = 21L), hidden(revision = 20L)))
+        assertFalse(shouldReplacePendingState(keepAlive(revision = 21L), keepAlive(revision = 20L)))
+        val newer = snapshot(revision = 20L, updatedAtElapsedMs = 3_000L, keepAlive = true)
+        assertFalse(shouldReplacePendingState(newer, newer.copy(updatedAtElapsedMs = 2_000L)))
+        assertTrue(shouldReplacePendingState(newer, newer.copy(updatedAtElapsedMs = 4_000L)))
+    }
+
+    @Test
+    fun fullStateReplacesAKeepAliveOfItsOwnRevisionWhateverTheStamp() {
+        val beat = keepAlive(revision = 20L).copy(updatedAtElapsedMs = 3_000L)
+        val full = snapshot(revision = 20L, updatedAtElapsedMs = 2_000L, keepAlive = true)
+        assertTrue(shouldReplacePendingState(beat, full))
+    }
 }

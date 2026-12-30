@@ -44,6 +44,16 @@ class SpicyBridgeStateReducerTest {
     }
 
     @Test
+    fun negativeSampledAtRejectedEvenDuringFirstMinuteAfterBoot() {
+        val reducer = SpicyBridgeStateReducer()
+        val earlyBootNowMs = 5_000L
+
+        assertFalse(reducer.accept(payload(sampledAtElapsedMs = -1L), earlyBootNowMs))
+        assertNull(reducer.current)
+        assertTrue(reducer.accept(payload(sampledAtElapsedMs = 0L), earlyBootNowMs))
+    }
+
+    @Test
     fun timingStatusAndSpeedRejectInvalidValues() {
         val reducer = SpicyBridgeStateReducer()
 

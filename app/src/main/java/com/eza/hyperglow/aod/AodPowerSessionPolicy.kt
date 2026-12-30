@@ -10,7 +10,12 @@ internal class AodPowerSessionPolicy(
 ) {
     private var session: ProjectionSessionIdentity? = null
     private var leaseUntilElapsedMs = 0L
-    private var keepAliveStartedAtElapsedMs: Long? = null
+    /** Time AOD was actually held in this playing session; the finite duration bounds only this. */
+    private var heldMs = 0L
+    /** When the last decision held AOD, or null when it did not. */
+    private var heldSinceElapsedMs: Long? = null
+    /** A lease ends by itself, so a late next decision must not count the time after it. */
+    private var heldUntilElapsedMs = Long.MAX_VALUE
 
     @Synchronized
     fun resolve(
@@ -22,6 +27,7 @@ internal class AodPowerSessionPolicy(
             clear()
             return AodPowerSessionDecision(false, false)
         }
+        settleHeldTime(nowElapsedMs)
         if (session != state.session) {
             session = state.session
             leaseUntilElapsedMs = nowElapsedMs + songChangeLeaseMs.coerceAtLeast(0L)
@@ -29,24 +35,30 @@ internal class AodPowerSessionPolicy(
         val leaseActive = nowElapsedMs < leaseUntilElapsedMs
         val requested = persistentKeepAlive || leaseActive
         if (!requested) return AodPowerSessionDecision(false, false)
-        val startedAt = keepAliveStartedAtElapsedMs ?: nowElapsedMs.also {
-            keepAliveStartedAtElapsedMs = it
-        }
         val durationMs = normalizeKeepAwakeDurationMs(state.keepAliveDurationMs)
-        if (durationMs > 0L && nowElapsedMs - startedAt >= durationMs) {
+        if (durationMs > 0L && heldMs >= durationMs) {
             return AodPowerSessionDecision(false, false)
         }
+        heldSinceElapsedMs = nowElapsedMs
+        heldUntilElapsedMs = if (persistentKeepAlive) Long.MAX_VALUE else leaseUntilElapsedMs
         return AodPowerSessionDecision(
             keepAlive = true,
             presentationLeaseActive = leaseActive && !persistentKeepAlive
         )
     }
 
+    private fun settleHeldTime(nowElapsedMs: Long) {
+        val since = heldSinceElapsedMs ?: return
+        heldMs += (minOf(nowElapsedMs, heldUntilElapsedMs) - since).coerceAtLeast(0L)
+        heldSinceElapsedMs = null
+    }
+
     @Synchronized
     fun clear() {
         session = null
         leaseUntilElapsedMs = 0L
-        keepAliveStartedAtElapsedMs = null
+        heldMs = 0L
+        heldSinceElapsedMs = null
     }
 
     companion object {

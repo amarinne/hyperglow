@@ -33,14 +33,12 @@ internal object AodPositionHook {
     private data class ControllerState(
         var lastStockTranslationX: Int? = null,
         var lastStockTranslationY: Float? = null,
-        var heldTranslationX: Int? = null,
-        var heldTranslationY: Float? = null,
         var managedStep: Int = -1,
         var currentManagedDecision: AodClockPlacementDecision? = null,
         var pendingManagedDecision: AodClockPlacementDecision? = null
     )
 
-    private data class PositionResolution(val decision: AodClockPlacementDecision)
+    internal data class PositionResolution(val decision: AodClockPlacementDecision)
 
     private data class ManagedAdvance(
         val controller: Any,
@@ -76,22 +74,8 @@ internal object AodPositionHook {
     @Volatile
     private var suppressActive = false
 
-    /** Lyrics are rendering with stock visible: hold the widget bundle still. */
-    @Volatile
-    private var holdStockPosition = false
-
     fun setSuppressActive(active: Boolean) {
         suppressActive = active
-    }
-
-    fun setHoldStockPosition(active: Boolean) {
-        holdStockPosition = active
-        if (!active) synchronized(controllerStates) {
-            controllerStates.values.forEach { state ->
-                state.heldTranslationX = null
-                state.heldTranslationY = null
-            }
-        }
     }
 
     fun install(module: XposedModule, classLoader: ClassLoader) {
@@ -360,7 +344,7 @@ internal object AodPositionHook {
         }
     }
 
-    private fun resolveDecision(
+    internal fun resolveDecision(
         controller: Any,
         requestedX: Int,
         requestedY: Float
@@ -375,34 +359,6 @@ internal object AodPositionHook {
             state.lastStockTranslationX = requestedX
             state.lastStockTranslationY = requestedY
             lastControllerRef = WeakReference(controller)
-            // Hold mode: the module manages the stock widget bundle while
-            // lyrics render. Xiaomi's burn-in steps request new positions;
-            // the hold freezes the bundle at the position captured when the
-            // hold activated, so the reserved stock band and the lyric band
-            // above it stay put for the whole episode.
-            if (holdStockPosition) {
-                val heldX = state.heldTranslationX ?: requestedX.also {
-                    state.heldTranslationX = it
-                }
-                val heldY = state.heldTranslationY ?: requestedY.also {
-                    state.heldTranslationY = it
-                }
-                val top = (heldY + geometry.viewTop).toInt()
-                return@synchronized PositionResolution(
-                    AodClockPlacementDecision(
-                        requestedTranslationX = requestedX,
-                        requestedTranslationY = requestedY,
-                        appliedTranslationX = heldX,
-                        appliedTranslationY = heldY,
-                        clockTop = top,
-                        clockBottom = top + geometry.viewHeight,
-                        lyricTopSafe = top.coerceAtLeast(0),
-                        zone = AodSceneZone.STOCK,
-                        zoneChanged = false,
-                        overridden = true
-                    )
-                )
-            }
             if (XiaomiAodHostAdapter.isStockWidgetControlActive()) {
                 val current = state.currentManagedDecision
                 if (current != null) {

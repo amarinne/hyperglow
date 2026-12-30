@@ -933,6 +933,35 @@ internal object AodStateWireCodec {
                 group.confidence !in 0.0..1.0
             ) return false
         }
+        snapshot.secondLine?.let { second ->
+            if (second.text != second.text.trim() ||
+                second.romanized != second.romanized.trim() ||
+                second.translated != second.translated.trim() ||
+                !budget.accept(second.text, AodStateWireLimits.MAX_LYRIC_CHARS, false) ||
+                !budget.accept(second.romanized, AodStateWireLimits.MAX_LYRIC_CHARS, true) ||
+                !budget.accept(second.translated, AodStateWireLimits.MAX_LYRIC_CHARS, true)
+            ) return false
+            for (word in second.words) {
+                if (!budget.accept(word.text, AodStateWireLimits.MAX_LYRIC_CHARS, true) ||
+                    !budget.accept(word.romanized, AodStateWireLimits.MAX_LYRIC_CHARS, true) ||
+                    word.startMs < 0L || word.endMs < word.startMs ||
+                    word.endMs > snapshot.durationMs ||
+                    !validSourceRange(word.sourceStart, word.sourceEnd, second.text.length)
+                ) return false
+            }
+            for (ruby in second.ruby) {
+                if (!budget.accept(ruby.reading, AodStateWireLimits.MAX_LYRIC_CHARS, true) ||
+                    ruby.start < 0 || ruby.end <= ruby.start || ruby.end > second.text.length
+                ) return false
+            }
+            for (group in second.layoutGroups) {
+                if (!budget.accept(group.kind, AodStateWireLimits.MAX_METADATA_CHARS, true) ||
+                    group.start < 0 || group.end <= group.start ||
+                    group.end > second.text.length || !group.confidence.isFinite() ||
+                    group.confidence !in 0.0..1.0
+                ) return false
+            }
+        }
         return true
     }
 

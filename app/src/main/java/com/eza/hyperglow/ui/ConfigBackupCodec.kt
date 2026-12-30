@@ -4,6 +4,18 @@ import com.eza.hyperglow.aod.AodRenderConfig
 import com.eza.hyperglow.aod.AodRenderConfig.Companion.DEFAULTS
 import com.eza.hyperglow.aod.AodRenderPreferences
 import com.eza.hyperglow.aod.AOD_ROTATION_MODE_AUTO
+import com.eza.hyperglow.aod.normalizeAodAlignment
+import com.eza.hyperglow.aod.normalizeAodAnimation
+import com.eza.hyperglow.aod.normalizeAodBurnInInterval
+import com.eza.hyperglow.aod.normalizeAodBurnInPattern
+import com.eza.hyperglow.aod.normalizeAodFontFamily
+import com.eza.hyperglow.aod.normalizeAodGlow
+import com.eza.hyperglow.aod.normalizeAodMetadataAnchor
+import com.eza.hyperglow.aod.normalizeAodMetadataVisible
+import com.eza.hyperglow.aod.normalizeAodOverflow
+import com.eza.hyperglow.aod.normalizeAodSecondary
+import com.eza.hyperglow.aod.normalizeAodTextSize
+import com.eza.hyperglow.aod.normalizeAodWeight
 import com.eza.hyperglow.aod.normalizeAodCanvasAnchor
 import com.eza.hyperglow.aod.normalizeAodMetadataLayout
 import com.eza.hyperglow.aod.legacyPaddingDpToPercent
@@ -17,6 +29,7 @@ import com.eza.hyperglow.aod.normalizeSongIntroDurationMs
 import com.eza.hyperglow.customization.AodBrightnessMode
 import com.eza.hyperglow.customization.CustomizationDocument
 import com.eza.hyperglow.customization.SceneCompiler
+import com.eza.hyperglow.customization.normalizePauseLingerMs
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -206,22 +219,30 @@ internal object ConfigBackupCodec {
             seamlessTransitionEnabled = stored.boolean(
                 AodRenderPreferences.SEAMLESS_TRANSITION_ENABLED
             ) ?: DEFAULTS.seamlessTransitionEnabled,
-            alignment = stored.string(AodRenderPreferences.ALIGNMENT) ?: DEFAULTS.alignment,
-            secondaryMode = stored.string(AodRenderPreferences.SECONDARY) ?: DEFAULTS.secondaryMode,
-            overflowMode = stored.string(AodRenderPreferences.OVERFLOW) ?: DEFAULTS.overflowMode,
+            alignment = stored.string(AodRenderPreferences.ALIGNMENT)
+                ?.let(::normalizeAodAlignment) ?: DEFAULTS.alignment,
+            secondaryMode = stored.string(AodRenderPreferences.SECONDARY)
+                ?.let(::normalizeAodSecondary) ?: DEFAULTS.secondaryMode,
+            overflowMode = stored.string(AodRenderPreferences.OVERFLOW)
+                ?.let(::normalizeAodOverflow) ?: DEFAULTS.overflowMode,
             metadataVisible = stored.string(AodRenderPreferences.METADATA_VISIBLE)
-                ?: DEFAULTS.metadataVisible,
+                ?.let(::normalizeAodMetadataVisible) ?: DEFAULTS.metadataVisible,
             metadataAnchor = stored.string(AodRenderPreferences.METADATA_ANCHOR)
-                ?: DEFAULTS.metadataAnchor,
+                ?.let(::normalizeAodMetadataAnchor) ?: DEFAULTS.metadataAnchor,
             metadataLayout = stored.string(AodRenderPreferences.METADATA_LAYOUT)
                 ?.let(::normalizeAodMetadataLayout) ?: DEFAULTS.metadataLayout,
-            weight = stored.string(AodRenderPreferences.WEIGHT) ?: DEFAULTS.weight,
-            textSize = stored.string(AodRenderPreferences.TEXT_SIZE) ?: DEFAULTS.textSize,
+            weight = stored.string(AodRenderPreferences.WEIGHT)
+                ?.let(::normalizeAodWeight) ?: DEFAULTS.weight,
+            textSize = stored.string(AodRenderPreferences.TEXT_SIZE)
+                ?.let(::normalizeAodTextSize) ?: DEFAULTS.textSize,
             textSizeCustom = (stored.int(AodRenderPreferences.TEXT_SIZE_CUSTOM)
                 ?: DEFAULTS.textSizeCustom).coerceIn(50, com.eza.hyperglow.customization.MAX_LYRIC_TEXT_SIZE_PERCENT),
-            fontFamily = stored.string(AodRenderPreferences.FONT_FAMILY) ?: DEFAULTS.fontFamily,
-            animation = stored.string(AodRenderPreferences.ANIMATION) ?: DEFAULTS.animation,
-            glow = stored.string(AodRenderPreferences.GLOW) ?: DEFAULTS.glow,
+            fontFamily = stored.string(AodRenderPreferences.FONT_FAMILY)
+                ?.let(::normalizeAodFontFamily) ?: DEFAULTS.fontFamily,
+            animation = stored.string(AodRenderPreferences.ANIMATION)
+                ?.let(::normalizeAodAnimation) ?: DEFAULTS.animation,
+            glow = stored.string(AodRenderPreferences.GLOW)
+                ?.let(::normalizeAodGlow) ?: DEFAULTS.glow,
             adaptiveSectioning = stored.boolean(AodRenderPreferences.ADAPTIVE_SECTIONING)
                 ?: DEFAULTS.adaptiveSectioning,
             keepAwake = stored.boolean(AodRenderPreferences.KEEP_AWAKE) ?: DEFAULTS.keepAwake,
@@ -233,11 +254,11 @@ internal object ConfigBackupCodec {
                 AodRenderPreferences.EXPERIMENTAL_POSITION_FOLLOWING
             ) ?: DEFAULTS.experimentalPositionFollowing,
             burnInPattern = stored.string(AodRenderPreferences.BURN_IN_PATTERN)
-                ?: DEFAULTS.burnInPattern,
+                ?.let(::normalizeAodBurnInPattern) ?: DEFAULTS.burnInPattern,
             burnInIntervalMs = stored.long(AodRenderPreferences.BURN_IN_INTERVAL_MS)
-                ?: DEFAULTS.burnInIntervalMs,
+                ?.let(::normalizeAodBurnInInterval) ?: DEFAULTS.burnInIntervalMs,
             pauseLingerMs = stored.long(AodRenderPreferences.PAUSE_LINGER_MS)
-                ?: DEFAULTS.pauseLingerMs,
+                ?.let(::normalizePauseLingerMs) ?: DEFAULTS.pauseLingerMs,
             songIntroDurationMs = stored.long(AodRenderPreferences.SONG_INTRO_DURATION_MS)
                 ?.let(::normalizeSongIntroDurationMs) ?: DEFAULTS.songIntroDurationMs,
             aodRotationSettleMs = stored.long(AodRenderPreferences.AOD_ROTATION_SETTLE_MS)

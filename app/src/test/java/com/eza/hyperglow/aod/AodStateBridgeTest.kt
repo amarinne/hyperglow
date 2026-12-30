@@ -102,11 +102,93 @@ class AodStateBridgeTest {
     }
 
     @Test
+    fun hiddenPlaybackRefreshOnlyRefreshesActiveProvisionalHiddenState() {
+        val provisional = AodStateWireMessage.Hidden(
+            revision = 8L,
+            userId = 0,
+            updatedAtElapsedMs = 1_000L,
+            keepAlive = true,
+            wakeSignal = 0L,
+            playbackActive = true,
+            pauseRetentionEligible = false
+        )
+        val confirmedPause = provisional.copy(playbackActive = false, pauseRetentionEligible = true)
+
+        val refreshed = refreshHiddenPlaybackMessage(provisional, updatedAtElapsedMs = 2_500L)
+
+        assertEquals(2_500L, refreshed?.updatedAtElapsedMs)
+        assertEquals(provisional.revision, refreshed?.revision)
+        assertEquals(true, refreshed?.playbackActive)
+        assertEquals(null, refreshHiddenPlaybackMessage(confirmedPause, updatedAtElapsedMs = 2_500L))
+    }
+
+    @Test
     fun fullSnapshotIsRepublishedOnItsOwnCadence() {
         assertTrue(shouldRepublishFullSnapshot(nowElapsedMs = 10L, lastFullPublishAtElapsedMs = Long.MIN_VALUE))
         assertFalse(shouldRepublishFullSnapshot(nowElapsedMs = 4_000L, lastFullPublishAtElapsedMs = 0L))
         assertTrue(shouldRepublishFullSnapshot(nowElapsedMs = 4_500L, lastFullPublishAtElapsedMs = 0L))
         assertTrue(shouldRepublishFullSnapshot(nowElapsedMs = 9_000L, lastFullPublishAtElapsedMs = 0L))
+    }
+
+    @Test
+    fun roundedDocumentTimestampsPastStateDurationStayVisibleAndEncode() {
+        val state = state().copy(
+            keepAlive = true,
+            durationMs = 280_757L,
+            positionMs = 280_500L,
+            lineStartMs = 278_000L,
+            lineEndMs = 280_950L,
+            words = listOf(AodDisplayWord("end", "", 280_400L, 280_950L, true, 0, 3)),
+            secondLine = AodDisplaySecondLine(
+                text = "echo",
+                lineStartMs = 279_000L,
+                lineEndMs = 281_000L,
+                words = listOf(AodDisplayWord("echo", "", 279_000L, 281_000L, true, 0, 4)),
+                sourceRowOrdinal = 1
+            ),
+            sourceRowOrdinal = 0
+        )
+
+        val normalized = normalizeAodDisplayState(state)
+        val publication = encodeNormalizedAodStatePublication(normalized, 12L, 1_000L)
+        val snapshot = publication.message as AodStateWireMessage.Snapshot
+
+        assertTrue(snapshot.keepAlive)
+        assertEquals(280_757L, snapshot.value.lineEndMs)
+        assertEquals(280_757L, snapshot.value.words.single().endMs)
+        assertEquals(280_757L, snapshot.value.secondLine?.lineEndMs)
+        assertEquals(280_757L, snapshot.value.secondLine?.words?.single()?.endMs)
+        assertEquals(snapshot, AodStateWireCodec.decode(publication.envelope))
+    }
+
+    @Test
+    fun nonFiniteLayoutGroupConfidenceAndLoneSurrogatesSanitizeInsteadOfDroppingSnapshot() {
+        val state = state().copy(
+            keepAlive = true,
+            original = "ab\uD83Dcd",
+            metadata = "song\uDC00title",
+            words = listOf(AodDisplayWord("ab\uD83D", "r\uDC00", 0L, 1_000L, true, 0, 3)),
+            ruby = listOf(AodDisplayRuby(0, 2, "fu\uD83D")),
+            layoutGroups = listOf(AodDisplayLayoutGroup(0, 5, "phrase\uDC00", true, Double.NaN)),
+            secondLine = AodDisplaySecondLine(
+                text = "xy\uD83Dz",
+                lineStartMs = 0L,
+                lineEndMs = 1_000L,
+                layoutGroups = listOf(AodDisplayLayoutGroup(0, 4, "bg", true, Double.POSITIVE_INFINITY)),
+                sourceRowOrdinal = 1
+            ),
+            sourceRowOrdinal = 0
+        )
+
+        val normalized = normalizeAodDisplayState(state)
+        val publication = encodeNormalizedAodStatePublication(normalized, 13L, 1_000L)
+        val snapshot = publication.message as AodStateWireMessage.Snapshot
+
+        assertEquals("ab\uFFFDcd", snapshot.value.original)
+        assertEquals(0.0, snapshot.value.layoutGroups.single().confidence, 0.0)
+        assertEquals("xy\uFFFDz", snapshot.value.secondLine?.text)
+        assertEquals(0.0, snapshot.value.secondLine?.layoutGroups?.single()?.confidence ?: -1.0, 0.0)
+        assertEquals(snapshot, AodStateWireCodec.decode(publication.envelope))
     }
 
     @Test

@@ -519,6 +519,35 @@ class SceneCompilerTest {
     }
 
     @Test
+    fun nonFiniteProfileFractionsFallBackToSafeDefaultsWithoutThrowing() {
+        val compiled = SceneCompiler.compile(
+            CustomizationDocument(
+                profiles = mapOf(
+                    SceneCompiler.SURFACE_AOD to SurfaceProfile(
+                        widthFraction = Float.NaN,
+                        maxHeightFraction = Float.NaN,
+                        verticalBias = Float.NaN
+                    ),
+                    SceneCompiler.SURFACE_LOCKSCREEN to SurfaceProfile(
+                        widthFraction = Float.POSITIVE_INFINITY,
+                        maxHeightFraction = Float.NaN,
+                        verticalBias = Float.NEGATIVE_INFINITY
+                    )
+                )
+            )
+        )
+        val aod = compiled.profiles.getValue(SceneCompiler.SURFACE_AOD)
+        val lockscreen = compiled.profiles.getValue(SceneCompiler.SURFACE_LOCKSCREEN)
+
+        assertEquals(0.88f, aod.widthFraction)
+        assertEquals(DEFAULT_AOD_MAX_HEIGHT_FRACTION, aod.maxHeightFraction)
+        assertEquals(0.5f, aod.verticalBias)
+        assertEquals(0.88f, lockscreen.widthFraction)
+        assertEquals(0.46f, lockscreen.maxHeightFraction)
+        assertEquals(0.5f, lockscreen.verticalBias)
+    }
+
+    @Test
     fun appearancePaletteAndCardValuesCompileAndRoundTripWithSafeBounds() {
         val source = CustomizationDocument(
             profiles = mapOf(

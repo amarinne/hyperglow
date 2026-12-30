@@ -176,6 +176,7 @@ internal class SpicyBridgeStateReducer {
             payload.positionMs < 0L ||
             payload.durationMs !in 1..MAX_MEDIA_DURATION_MS ||
             payload.positionMs > payload.durationMs ||
+            payload.sampledAtElapsedMs < 0L ||
             payload.sampledAtElapsedMs < now - MAX_SAMPLE_AGE_MS ||
             payload.sampledAtElapsedMs > now + 1_000L ||
             !payload.speed.isFinite() || payload.speed !in 0f..4f ||

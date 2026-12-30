@@ -199,14 +199,11 @@ internal class AodLyricCanvasView(
     private val cadenceGate = EffectiveCadenceGate()
     private val cadenceGateActiveCallback: () -> Boolean = { cadenceGate.isActive }
     private val effectiveCadenceActiveCallback: () -> Boolean = ::effectiveCadenceActive
-    private val syncCadenceCallback: () -> Unit = ::syncCadence
+    private val stopCadenceCallback: () -> Unit = ::stopCadence
     private val runCadenceFrameCallback: () -> Unit = ::runCadenceFrame
+    private var pendingCadenceDraw = false
 
     private fun runCadenceFrame() {
-        if (!effectiveCadenceActive()) {
-            syncCadence()
-            return
-        }
         recordDozeCadenceCallback()
         if (exitSnapshot != null && isExitTransitionExpired(
                 transitionStartedAt,
@@ -218,15 +215,15 @@ internal class AodLyricCanvasView(
             exitSnapshot = null
             contentBoundsChangedListener?.invoke()
         }
+        pendingCadenceDraw = true
         invalidate()
-        val interval = frameInterval()
+        val interval = frameIntervalForTiming(
+            contentVisible = cadenceGate.isActive,
+            timingActive = timingEffectActive(),
+            exitTransitionActive = exitSnapshot != null
+        )
         if (interval > 0L) scheduleFrame(interval)
-        else {
-            val changed = cadenceGate.update(false)
-            cancelScheduledFrames()
-            resetDozeCadenceStats()
-            if (changed == CadenceChange.STOP) cadenceStateChangedListener?.invoke()
-        }
+        else stopCadence()
     }
 
     init {
@@ -377,6 +374,11 @@ internal class AodLyricCanvasView(
         firstFrameEvidenceKey = key ?: surfaceFirstFrameEvidenceKey
     }
 
+    /** Re-evaluates cadence after visibility or alpha changes without double-posting an active frame. */
+    fun syncCadenceIfNeeded() {
+        syncCadence()
+    }
+
     /** Re-arms the cadence so a driver that changed pacing takes effect immediately. */
     fun restartCadence() {
         if (!cadenceGate.isActive) return syncCadence()
@@ -483,6 +485,12 @@ internal class AodLyricCanvasView(
         syncCadence()
     }
 
+    /** The display went dark or lit up again; nothing else restarts a loop that a dark panel ended. */
+    override fun onScreenStateChanged(screenState: Int) {
+        super.onScreenStateChanged(screenState)
+        syncCadence()
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         // Xiaomi layout passes publish transient physical size churn that
@@ -506,7 +514,9 @@ internal class AodLyricCanvasView(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         recordDozeDraw()
-        syncCadence()
+        val fromCadenceTick = pendingCadenceDraw
+        pendingCadenceDraw = false
+        if (shouldSyncCadenceOnDraw(fromCadenceTick, cadenceGate.isActive)) syncCadence()
         // Native-style rotation: layout runs in the logical frame
         // (long x short for side steps), then one rigid transform maps it
         // onto the fullscreen portrait view. No oversized child, no manual
@@ -2273,11 +2283,6 @@ internal class AodLyricCanvasView(
         return save
     }
 
-    private fun frameInterval(): Long = frameIntervalForTiming(
-        effectiveCadenceActive(),
-        timingActive = true
-    )
-
     private fun effectiveCadenceActive(): Boolean = isEffectiveCadenceActive(
         attached = isAttachedToWindow,
         sceneActive = sceneActive,
@@ -2287,7 +2292,8 @@ internal class AodLyricCanvasView(
         effectiveAlpha = effectiveAlpha(),
         timedOrTransitionActive = timingEffectActive() || exitSnapshot != null,
         handoffActive = handoffActive,
-        verifiedDozeHost = verifiedDozeHost
+        verifiedDozeHost = verifiedDozeHost,
+        panelDark = isPanelDark(this)
     )
 
     private fun timingEffectActive(): Boolean = timingEffectEnabled
@@ -2304,7 +2310,15 @@ internal class AodLyricCanvasView(
     }
 
     private fun syncCadence() {
-        when (cadenceGate.update(effectiveCadenceActive())) {
+        applyCadenceActive(effectiveCadenceActive())
+    }
+
+    private fun stopCadence() {
+        applyCadenceActive(false)
+    }
+
+    private fun applyCadenceActive(nextActive: Boolean) {
+        when (cadenceGate.update(nextActive)) {
             CadenceChange.START -> {
                 cancelScheduledFrames()
                 resetDozeCadenceStats()
@@ -2349,13 +2363,14 @@ internal class AodLyricCanvasView(
             view = this,
             delayMs = delayMs,
             isActive = effectiveCadenceActiveCallback,
-            onInactive = syncCadenceCallback,
+            onInactive = stopCadenceCallback,
             onTick = runCadenceFrameCallback,
             minIntervalFloorNanos = floorNanos
         )
     }
 
     private fun cancelScheduledFrames() {
+        pendingCadenceDraw = false
         cadenceDriver.cancel(this)
     }
 

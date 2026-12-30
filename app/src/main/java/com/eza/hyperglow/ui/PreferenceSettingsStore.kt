@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
+import com.eza.hyperglow.diagnostics.DiagnosticCaptureManager
 import com.eza.hyperglow.logging.DiagnosticLoggingRuntime
 import com.eza.hyperglow.logging.DiagnosticLoggingPreferences
 import com.eza.hyperglow.logging.DiagnosticTraceFile
@@ -77,7 +78,8 @@ internal class PreferenceSettingsStore(
     override suspend fun persistDiagnostic(enabled: Boolean): Boolean =
         withContext(Dispatchers.IO) {
             val saved = runCatching {
-                DiagnosticLoggingPreferences.write(context, enabled)
+                DiagnosticCaptureManager.recordLoggingChoice(context, enabled) &&
+                    DiagnosticLoggingPreferences.write(context, enabled)
             }.getOrDefault(false)
             if (saved) {
                 // Parity with the previous synchronous path: process side effects follow a
@@ -93,15 +95,16 @@ internal class PreferenceSettingsStore(
 
     override suspend fun publish(
         config: AodRenderConfig,
-        document: CustomizationDocument,
-        diagnosticLogging: Boolean
+        document: CustomizationDocument
     ) {
         withContext(Dispatchers.IO) {
             runCatching {
                 AodStateBridge.publishConfiguration(
                     RuntimeCustomization.compile(
                         document = document,
-                        diagnosticLogging = diagnosticLogging,
+                        // The stored value, not the session's: a capture turns logging on without
+                        // the session, and any setting changed meanwhile switched it off again.
+                        diagnosticLogging = DiagnosticLoggingPreferences.read(context),
                         pauseLingerMs = config.pauseLingerMs,
                         lockscreenKeepAwake = config.lockscreenKeepAwake,
                         raiseToAod = config.raiseToAod,
@@ -120,32 +123,41 @@ internal class PreferenceSettingsStore(
      * the pre-session synchronous path did, so readers of those keys stay compatible. Returns
      * whether the mirror commit landed.
      */
-    private fun applyLegacyMirror(document: CustomizationDocument): Boolean {
-        val aod = document.profiles[SceneCompiler.SURFACE_AOD]
-            ?: SceneCompiler.safeAodProfile()
-        val lockscreen = document.profiles[SceneCompiler.SURFACE_LOCKSCREEN]
-            ?: SceneCompiler.safeLockscreenProfile()
-        return context.getSharedPreferences(AodRenderPreferences.PREFS, 0).edit()
-            .putBoolean(AodRenderPreferences.AOD_ENABLED, aod.enabled)
-            .putBoolean(AodRenderPreferences.LOCKSCREEN_ENABLED, lockscreen.enabled)
-            .putString(AodRenderPreferences.ALIGNMENT, aod.alignment)
-            .putString(AodRenderPreferences.SECONDARY, aod.secondaryMode)
-            .putString(AodRenderPreferences.OVERFLOW, aod.overflow)
-            .putString(
-                AodRenderPreferences.METADATA_VISIBLE,
-                if (aod.metadataVisible) "show" else "hide"
-            )
-            .putString(AodRenderPreferences.METADATA_ANCHOR, aod.metadataAnchor)
-            .putString(AodRenderPreferences.METADATA_LAYOUT, aod.metadataLayout)
-            .putString(AodRenderPreferences.WEIGHT, aod.weight)
-            .putString(AodRenderPreferences.TEXT_SIZE, aod.textSize)
-            .putInt(AodRenderPreferences.TEXT_SIZE_CUSTOM, aod.textSizeCustom)
-            .putString(AodRenderPreferences.FONT_FAMILY, aod.fontFamily)
-            .putString(AodRenderPreferences.ANIMATION, aod.animation)
-            .putString(AodRenderPreferences.GLOW, aod.glow)
-            .putBoolean(AodRenderPreferences.ADAPTIVE_SECTIONING, aod.adaptiveSectioning)
-            .commit()
-    }
+    private fun applyLegacyMirror(document: CustomizationDocument): Boolean =
+        applyLegacyMirrorTo(
+            context.getSharedPreferences(AodRenderPreferences.PREFS, 0).edit(),
+            document
+        ).commit()
+}
+
+internal fun applyLegacyMirrorTo(
+    editor: android.content.SharedPreferences.Editor,
+    document: CustomizationDocument
+): android.content.SharedPreferences.Editor {
+    val aod = document.profiles[SceneCompiler.SURFACE_AOD]
+        ?: SceneCompiler.safeAodProfile()
+    val lockscreen = document.profiles[SceneCompiler.SURFACE_LOCKSCREEN]
+        ?: SceneCompiler.safeLockscreenProfile()
+    return editor
+        .putBoolean(AodRenderPreferences.AOD_ENABLED, aod.enabled)
+        .putBoolean(AodRenderPreferences.LOCKSCREEN_ENABLED, lockscreen.enabled)
+        .putString(AodRenderPreferences.ALIGNMENT, aod.alignment)
+        .putString(AodRenderPreferences.SECONDARY, aod.secondaryMode)
+        .putString(AodRenderPreferences.OVERFLOW, aod.overflow)
+        .putString(
+            AodRenderPreferences.METADATA_VISIBLE,
+            if (aod.metadataVisible) "show" else "hide"
+        )
+        .putString(AodRenderPreferences.METADATA_ANCHOR, aod.metadataAnchor)
+        .putString(AodRenderPreferences.METADATA_LAYOUT, aod.metadataLayout)
+        .putString(AodRenderPreferences.WEIGHT, aod.weight)
+        .putString(AodRenderPreferences.TEXT_SIZE, aod.textSize)
+        .putInt(AodRenderPreferences.TEXT_SIZE_CUSTOM, aod.textSizeCustom)
+        .putString(AodRenderPreferences.FONT_FAMILY, aod.fontFamily)
+        .putString(AodRenderPreferences.ANIMATION, aod.animation)
+        .putString(AodRenderPreferences.GLOW, aod.glow)
+        .putBoolean(AodRenderPreferences.ADAPTIVE_SECTIONING, aod.adaptiveSectioning)
+        .putBoolean(AodRenderPreferences.DUET_ENABLED, aod.duetEnabled)
 }
 
 internal fun applyHideLauncherIcon(context: Context, hidden: Boolean) {

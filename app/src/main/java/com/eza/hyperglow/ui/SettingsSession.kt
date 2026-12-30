@@ -63,8 +63,7 @@ internal class SettingsSession(
          */
         suspend fun publish(
             config: AodRenderConfig,
-            document: CustomizationDocument,
-            diagnosticLogging: Boolean
+            document: CustomizationDocument
         )
     }
 
@@ -357,47 +356,63 @@ internal class SettingsSession(
             if (diagnosticOk) persistedDiagnostic = captured.diagnosticLogging
         }
         if (!documentOk || !configOk || !diagnosticOk) {
-            onPersistFailed(captured, documentOk, configOk)
+            onPersistFailed(captured, documentOk, configOk, diagnosticOk)
             return false
         }
-        synchronized(lock) {
-            // Only clear flags when no newer edit arrived mid-flush; a newer edit set them again
-            // and its own queued flush covers the delta.
+        val current = synchronized(lock) {
+            // Clear flags and capture the published snapshot in one atomic section so a
+            // non-publishing edit cannot land between clearing publishPending and checking
+            // generation, which would skip publishing here and omit it on the follow-up flush.
             if (generation == captured.generation) {
                 documentDirty = false
                 configDirty = false
                 diagnosticDirty = false
                 publishPending = false
+                if (captured.publishPending) {
+                    PublishedSnapshot(
+                        _config.value.withSurfacePreferences(_document.value),
+                        _document.value
+                    )
+                } else {
+                    null
+                }
             } else {
                 requests.trySend(Unit)
-            }
-        }
-        if (!captured.publishPending) return true
-        // Final current-state check: skip publishing stale values after replacement; the queued
-        // follow-up flush publishes the newer state instead.
-        val current = synchronized(lock) {
-            if (generation != captured.generation) {
                 null
-            } else {
-                PublishedSnapshot(_config.value.withSurfacePreferences(_document.value), _document.value)
             }
         } ?: return true
-        store.publish(current.config, current.document, captured.diagnosticLogging)
+        store.publish(current.config, current.document)
         return true
     }
 
     private suspend fun onPersistFailed(
         captured: CapturedFlush,
         documentOk: Boolean,
-        configOk: Boolean
+        configOk: Boolean,
+        diagnosticOk: Boolean
     ) {
-        synchronized(lock) {
+        val anyTargetLanded = captured.documentDirty && documentOk ||
+            captured.configDirty && configOk ||
+            captured.diagnosticDirty && diagnosticOk
+        val landed = synchronized(lock) {
             // Roll back optimistic memory only when no newer edit arrived during the failed
             // flush; otherwise keep the newer edits and let their retry attempt cover them.
             if (generation == captured.generation) {
                 _config.value = persistedConfig
                 _document.value = persistedDocument
                 _diagnosticLogging.value = persistedDiagnostic
+                // Memory now matches disk. A flag left set made the next unrelated edit rewrite the
+                // rolled-back target, and fail with it.
+                documentDirty = false
+                configDirty = false
+                diagnosticDirty = false
+                publishPending = false
+                PublishedSnapshot(
+                    _config.value.withSurfacePreferences(_document.value),
+                    _document.value
+                ).takeIf { captured.publishPending && anyTargetLanded }
+            } else {
+                null
             }
         }
         val target = when {
@@ -406,6 +421,8 @@ internal class SettingsSession(
             else -> SettingsPersistFailure.DIAGNOSTIC
         }
         _persistFailures.emit(target)
+        // A target that did land still has to reach SystemUI; no later flush carries it.
+        landed?.let { store.publish(it.config, it.document) }
     }
 
     private data class CapturedFlush(

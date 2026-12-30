@@ -131,12 +131,14 @@ object SceneCompiler {
             surface = surface,
             enabled = profile.enabled,
             anchor = profile.anchor.takeIf { it in ANCHORS } ?: "below_stock_clock",
-            widthFraction = profile.widthFraction.coerceIn(0.4f, 1f),
-            maxHeightFraction = profile.maxHeightFraction.coerceIn(
+            widthFraction = profile.widthFraction.takeIf { it.isFinite() }?.coerceIn(0.4f, 1f)
+                ?: 0.88f,
+            maxHeightFraction = profile.maxHeightFraction.takeIf { it.isFinite() }?.coerceIn(
                 0.15f,
                 if (aod) 0.9f else 0.8f
-            ),
-            verticalBias = profile.verticalBias.coerceIn(0f, 1f),
+            ) ?: if (aod) DEFAULT_AOD_MAX_HEIGHT_FRACTION else 0.46f,
+            verticalBias = profile.verticalBias.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+                ?: 0.5f,
             collisionPolicy = if (!aod) {
                 if (profile.collisionPolicy == "hide_scene") "hide_scene" else "avoid"
             } else profile.collisionPolicy.takeIf { it in COLLISION_POLICIES } ?: "avoid",

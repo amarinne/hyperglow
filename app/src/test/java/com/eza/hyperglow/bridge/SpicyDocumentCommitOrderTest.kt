@@ -83,6 +83,40 @@ class SpicyDocumentCommitOrderTest {
     }
 
     @Test
+    fun clearFencesInFlightPreClearDocumentWhileAllowingPostClearAndNewerGenerations() {
+        val order = SpicyDocumentCommitOrder()
+        val inFlightOld = order.nextArrivalRevision()
+        val inFlightNewerGen = order.nextArrivalRevision()
+
+        order.recordClear(identity.producerId, identity.generation.toLong())
+
+        assertFalse(
+            "Pre-clear arrival at or below the cleared generation must not commit after clear",
+            order.accept(identity, inFlightOld)
+        )
+        assertTrue(
+            "Pre-clear arrival for a newer generation survives an older generation clear",
+            order.accept(identity.copy(generation = identity.generation + 1), inFlightNewerGen)
+        )
+        val afterClear = order.nextArrivalRevision()
+        assertTrue(
+            "A fresh document arriving after clear for the same generation still commits",
+            order.accept(identity, afterClear)
+        )
+    }
+
+    @Test
+    fun staleLowerGenerationClearDoesNotFenceNewerGenerationArrival() {
+        val order = SpicyDocumentCommitOrder()
+        order.recordClear(identity.producerId, 12L)
+        val freshGen12 = order.nextArrivalRevision()
+        // A late clear for an older generation arrives after freshGen12 was queued.
+        order.recordClear(identity.producerId, 5L)
+
+        assertTrue(order.accept(identity, freshGen12))
+    }
+
+    @Test
     fun theStoreAllocatesArrivalRevisionsForEveryServiceInstance() {
         val first = SpicyBridgeDocumentStore.nextArrivalRevision()
         val second = SpicyBridgeDocumentStore.nextArrivalRevision()

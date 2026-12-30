@@ -3,6 +3,7 @@ package com.eza.hyperglow.root.xiaomi.model
 import android.view.ViewGroup
 import com.eza.hyperglow.root.platform.HookLogger
 import com.eza.hyperglow.root.platform.PlatformVersion
+import com.eza.hyperglow.root.symbols.DexKitRuntime
 import com.eza.hyperglow.root.symbols.SymbolResolver
 import java.lang.ref.WeakReference
 import java.lang.reflect.Modifier
@@ -23,7 +24,7 @@ internal object XiaomiAodHostResolver {
     private const val FEATURE_ID = "aod-host"
     internal const val EXACT_CLASS = "com.miui.aod.AODView"
     internal const val TABLE_MODE_CONTAINER_FIELD = "mTableModeContainer"
-    private const val CENSUS_LIMIT = 80
+    private val HOST_LIFECYCLE_METHODS = listOf("onAttachedToWindow", "onDetachedFromWindow")
 
     private val AOD_LOADER_MARKERS = arrayOf(
         "com.miui.aod.AODApplication",
@@ -39,7 +40,18 @@ internal object XiaomiAodHostResolver {
         Collections.newSetFromMap(WeakHashMap<ClassLoader, Boolean>())
     )
 
-    fun resolve(classLoader: ClassLoader): Class<*>? {
+    // Loaders whose structural scan could not run yet, so their miss proves nothing.
+    private val inconclusive = Collections.synchronizedSet(
+        Collections.newSetFromMap(WeakHashMap<ClassLoader, Boolean>())
+    )
+
+    /** Whether [classLoader] holds the AOD package but was scanned before DexKit could load. */
+    fun isInconclusive(classLoader: ClassLoader): Boolean = inconclusive.contains(classLoader)
+
+    fun resolve(
+        classLoader: ClassLoader,
+        hyperOs4OrNewer: Boolean = PlatformVersion.isHyperOs4OrNewer
+    ): Class<*>? {
         resolved[classLoader]?.get()?.let { return it }
         if (missing.contains(classLoader)) return null
         val exact = SymbolResolver.resolveClass(classLoader, FEATURE_ID, EXACT_CLASS)
@@ -47,7 +59,7 @@ internal object XiaomiAodHostResolver {
             resolved[classLoader] = WeakReference(exact)
             return exact
         }
-        if (!PlatformVersion.isHyperOs4OrNewer) {
+        if (!hyperOs4OrNewer) {
             missing.add(classLoader)
             return null
         }
@@ -59,9 +71,16 @@ internal object XiaomiAodHostResolver {
         }
         val fallback = findByStructure(classLoader)
         if (fallback == null) {
-            missing.add(classLoader)
+            // DexKit needs the application context to load, and a loader can arrive before it.
+            if (DexKitRuntime.hasPermanentResult(classLoader)) {
+                inconclusive.remove(classLoader)
+                missing.add(classLoader)
+            } else {
+                inconclusive.add(classLoader)
+            }
             return null
         }
+        inconclusive.remove(classLoader)
         resolved[classLoader] = WeakReference(fallback)
         HookLogger.i(
             TAG,
@@ -78,7 +97,13 @@ internal object XiaomiAodHostResolver {
 
     private fun findByStructure(classLoader: ClassLoader): Class<*>? {
         val names = runCatching {
-            SymbolResolver.classNamesContaining(classLoader, "aod", CENSUS_LIMIT)
+            // Unbounded on purpose: a cap keeps the first names in dex order, not the likely ones.
+            SymbolResolver.classNamesContaining(
+                classLoader,
+                "aod",
+                limit = Int.MAX_VALUE,
+                declaredMethods = HOST_LIFECYCLE_METHODS
+            )
         }.getOrDefault(emptyList())
         val candidates = ArrayList<Class<*>>()
         for (name in names) {

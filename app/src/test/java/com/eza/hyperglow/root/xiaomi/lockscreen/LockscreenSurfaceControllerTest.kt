@@ -55,6 +55,125 @@ class LockscreenSurfaceControllerTest {
     }
 
     @Test
+    fun mediaCardMovesByTheLyricHeightEvenWhenAnIntroWouldAskForMore() {
+        val base = SceneCompiler.compile(SceneCompiler.safeDefaultDocument())
+            .profiles.getValue(SceneCompiler.SURFACE_LOCKSCREEN)
+        fun shift(anchor: String, mediaCardTop: Int) = lockscreenMediaCardShift(
+            profile = base.copy(anchor = anchor),
+            hostHeight = 2670,
+            density = 3f,
+            fontScale = 1f,
+            mediaCardTop = mediaCardTop,
+            lyricTop = 800,
+            mediaCardGap = 36
+        )
+        val lyricHeight = estimatedLockscreenSceneHeight(base, 3f).toInt()
+
+        // An intro asks for up to 46% of the screen: 1228 px, which left a card at 1700 px no shift.
+        assertEquals(lyricHeight + 36, shift("above_media", mediaCardTop = 1700))
+        assertEquals(lyricHeight + 36, shift("below_media", mediaCardTop = 1700))
+        // Too little room is still respected.
+        assertEquals(0, shift("above_media", mediaCardTop = 850))
+        assertEquals(50, shift("below_media", mediaCardTop = 850))
+        assertEquals(0, shift("below_media", mediaCardTop = 700))
+    }
+
+    @Test
+    fun introBelowTheMediaCardKeepsTheLyricHeightSoNotificationsStayPut() {
+        val profile = SceneCompiler.compile(SceneCompiler.safeDefaultDocument())
+            .profiles.getValue(SceneCompiler.SURFACE_LOCKSCREEN)
+        val region = PlacementRect(0f, 1400f, 1200f, 2300f)
+        fun height(snapshot: LyricSnapshot, keeps: Boolean) = resolveLockscreenScenePlacement(
+            profile, region, 2670, 3f, 1f, snapshot, introKeepsLyricHeight = keeps
+        ).contentRect!!.height
+        val intro = LyricSnapshot(original = "Title\nArtist", metadata = "Title\nArtist")
+        val lyric = LyricSnapshot(original = "A timed lyric", lineEndMs = 1_000L)
+
+        assertTrue(height(intro, keeps = false) > height(lyric, keeps = false))
+        assertEquals(height(lyric, keeps = true), height(intro, keeps = true), 0f)
+    }
+
+    @Test
+    fun introBelowTheMediaCardKeepsReadableCanvasFloorAtOneOrTwoLinesWithCard() {
+        val base = SceneCompiler.compile(SceneCompiler.safeDefaultDocument())
+            .profiles.getValue(SceneCompiler.SURFACE_LOCKSCREEN)
+            .copy(backgroundStyle = "card", metadataVisible = false, secondaryMode = "None")
+        val density = 3f
+        val region = PlacementRect(0f, 1400f, 1200f, 2300f)
+        val intro = LyricSnapshot(
+            original = "A Very Long Song Title That Wraps Across Lines\nArtist One, Artist Two",
+            metadata = "A Very Long Song Title That Wraps Across Lines\nArtist One, Artist Two"
+        )
+        val lyric = LyricSnapshot(original = "A timed lyric", lineEndMs = 1_000L)
+        val cardInsetPx = CARD_VERTICAL_PADDING_DP * 2f * density
+
+        for (limit in listOf(1, 2)) {
+            val profile = base.copy(lyricLineLimit = limit)
+            val introHeight = resolveLockscreenScenePlacement(
+                profile, region, 2670, density, 1f, intro, introKeepsLyricHeight = true
+            ).contentRect!!.height
+            val lyricHeight = resolveLockscreenScenePlacement(
+                profile, region, 2670, density, 1f, lyric, introKeepsLyricHeight = true
+            ).contentRect!!.height
+
+            // Inner lyric canvas keeps at least MIN_HEIGHT_DP (72 dp), preventing 5-8 sp shrink/clip.
+            assertEquals(MIN_HEIGHT_DP * density, introHeight - cardInsetPx, 0.5f)
+            assertTrue(introHeight > lyricHeight)
+            // With media_progress enabled, the progress bar height is preserved on top of the floor.
+            val withProgress = profile.copy(
+                widgets = listOf(WidgetSpec("lyrics"), WidgetSpec("media_progress", optional = true))
+            )
+            val progressPx = (PROGRESS_HEIGHT_DP + PROGRESS_GAP_DP) * density
+            val introWithProgress = resolveLockscreenScenePlacement(
+                withProgress, region, 2670, density, 1f, intro, introKeepsLyricHeight = true
+            ).contentRect!!.height
+            assertEquals(MIN_HEIGHT_DP * density, introWithProgress - cardInsetPx - progressPx, 0.5f)
+        }
+
+        // Default 3-line card and non-card 1-line/2-line layouts already have 72 dp canvas: 0 shift.
+        val threeLineIntro = resolveLockscreenScenePlacement(
+            base.copy(lyricLineLimit = 3), region, 2670, density, 1f, intro, introKeepsLyricHeight = true
+        ).contentRect!!.height
+        val threeLineLyric = resolveLockscreenScenePlacement(
+            base.copy(lyricLineLimit = 3), region, 2670, density, 1f, lyric, introKeepsLyricHeight = true
+        ).contentRect!!.height
+        assertEquals(threeLineLyric, threeLineIntro, 0f)
+
+        val noCardOneLine = base.copy(backgroundStyle = "none", lyricLineLimit = 1)
+        val noCardIntro = resolveLockscreenScenePlacement(
+            noCardOneLine, region, 2670, density, 1f, intro, introKeepsLyricHeight = true
+        ).contentRect!!.height
+        val noCardLyric = resolveLockscreenScenePlacement(
+            noCardOneLine, region, 2670, density, 1f, lyric, introKeepsLyricHeight = true
+        ).contentRect!!.height
+        assertEquals(noCardLyric, noCardIntro, 0f)
+
+        // Tight free region clamps cleanly instead of dropping the intro.
+        val tightRegion = PlacementRect(0f, 1400f, 1200f, 1400f + 90f * density)
+        val tightIntro = resolveLockscreenScenePlacement(
+            base.copy(lyricLineLimit = 1), tightRegion, 2670, density, 1f, intro, introKeepsLyricHeight = true
+        ).contentRect
+        assertEquals(90f * density, tightIntro!!.height, 0.5f)
+    }
+
+    @Test
+    fun refreshIsSkippedOnlyWhenNothingIsShownOrPending() {
+        fun needed(
+            eligible: Boolean = false,
+            hidden: Boolean = true,
+            anchorPending: Boolean = false,
+            trace: Boolean = false
+        ) = needsLockscreenSceneRefresh(eligible, hidden, anchorPending, trace)
+
+        assertFalse(needed())
+        assertTrue(needed(eligible = true))
+        // The pass that takes the card down and gives the reserved space back.
+        assertTrue(needed(hidden = false))
+        assertTrue(needed(anchorPending = true))
+        assertTrue(needed(trace = true))
+    }
+
+    @Test
     fun selectedLineLimitExpandsEstimateAndNoLimitUsesSafeAreaCeiling() {
         val base = SceneCompiler.compile(SceneCompiler.safeDefaultDocument())
             .profiles.getValue(SceneCompiler.SURFACE_LOCKSCREEN)
@@ -792,5 +911,39 @@ class LockscreenSurfaceControllerTest {
         assertFalse(shouldAnimateLockscreenReveal(false, false, dozeDelegated = true))
         assertFalse(shouldAnimateLockscreenReveal(true, false, dozeDelegated = false))
         assertFalse(shouldAnimateLockscreenReveal(false, true, dozeDelegated = false))
+    }
+
+    @Test
+    fun dozeEdgeWithdrawsAFrameTheThrottledChoreographerNeverRan() {
+        val frames = mutableListOf<Runnable>()
+        val handler = mutableListOf<Runnable>()
+        var refreshes = 0
+        val scheduler = LockscreenRefreshScheduler(
+            postFrame = { frames.add(it) },
+            postHandler = { handler.add(it) },
+            cancelPosted = { frames.remove(it); handler.remove(it) },
+            refresh = { refreshes++ }
+        )
+
+        scheduler.request(dozing = false)
+        assertEquals(1, frames.size)
+        scheduler.refreshNow()
+        assertEquals(1, refreshes)
+        assertTrue(frames.isEmpty())
+
+        // With the frame still pending, this request was swallowed for the whole doze.
+        scheduler.request(dozing = true)
+        assertEquals(1, handler.size)
+        handler.removeAt(0).run()
+        assertEquals(2, refreshes)
+    }
+
+    @Test
+    fun refreshFallsBackToTheHandlerWithoutAnAttachedView() {
+        val handler = mutableListOf<Runnable>()
+        val scheduler = LockscreenRefreshScheduler({ false }, { handler.add(it) }, {}, {})
+        scheduler.request(dozing = false)
+        scheduler.request(dozing = false)
+        assertEquals(1, handler.size)
     }
 }

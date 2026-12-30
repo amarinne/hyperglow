@@ -103,6 +103,40 @@ class DiagnosticReportFactoryTest {
     }
 
     @Test
+    fun whitespacePrefixedTitleAndDenseEscapedLogsStillProduceValidReportWithinClientLimit() {
+        val denseLogs = "\u001b\"\\\n".repeat(40_000).take(DiagnosticLimits.LOGCAT_BYTES)
+        val denseCrash = "\u001b\"\\\n".repeat(16_000).take(DiagnosticLimits.CRASH_BYTES)
+        val denseLsposed = "\u001b\"\\\n".repeat(16_000).take(DiagnosticLimits.LSPOSED_BYTES)
+        val denseCaptured = CapturedDiagnosticData(
+            outcome = "captured",
+            rootAccessStatus = "granted",
+            logs = denseLogs,
+            crashExcerpt = denseCrash,
+            lsposedLines = denseLsposed,
+            commandFailures = emptyList(),
+            truncationFlags = linkedMapOf(
+                "diagnosticEventsAndLogs" to false,
+                "crashExcerpt" to false,
+                "lsposedModuleLines" to false
+            )
+        )
+        val whitespacePrefixed = producer("ready").copy(
+            title = " ".repeat(DiagnosticLimits.MEDIA_METADATA_BYTES + 20) + "Actual Title"
+        )
+
+        val report = DiagnosticReportFactory.assemble(
+            inputs(captured = denseCaptured, producer = whitespacePrefixed)
+        )
+
+        val encoded = DiagnosticReportCodec.encode(report)
+        assertTrue(encoded.utf8Size() <= DiagnosticLimits.CLIENT_BODY_BYTES)
+        assertEquals("Actual Title", report.productMetadata.currentMediaEvidence.title)
+        assertTrue(report.capture.truncationFlags["diagnosticEventsAndLogs"] == true)
+        assertTrue(report.capture.truncationFlags["crashExcerpt"] == true)
+        assertTrue(report.capture.truncationFlags["lsposedModuleLines"] == true)
+    }
+
+    @Test
     fun aCapabilityStoredByAnotherBuildIsDropped() {
         assertEquals(
             setOf("AOD_SURFACE"),

@@ -587,6 +587,84 @@ class SpicyBridgeDocumentTest {
     }
 
     @Test
+    fun jsonDocumentParserRejectsOutOfBoundsFuriganaExcessiveFuriganaAndNonFiniteConfidence() {
+        val metadata = SpicyBridgeDocumentMetadata(
+            documentVersion = 2,
+            producerId = "producer",
+            generation = 7,
+            trackUri = "spotify:track:test",
+            compressedBytes = 128
+        )
+        fun docJson(furigana: String = "[]", layoutGroups: String = "[]") = """
+            {
+              "version": 2,
+              "producerId": "producer",
+              "generation": 7,
+              "trackUri": "spotify:track:test",
+              "provider": "provider",
+              "language": "ja",
+              "type": "Line",
+              "durationMs": 3000,
+              "processingVersion": 1,
+              "rows": [{
+                "role": "LEAD",
+                "startMs": 0,
+                "endMs": 1000,
+                "fillEndMs": 1000,
+                "alignedRight": false,
+                "text": "abc",
+                "romanized": "",
+                "translated": "",
+                "words": [],
+                "furigana": $furigana,
+                "layoutGroups": $layoutGroups
+              }]
+            }
+        """.trimIndent()
+
+        val (validDoc, validFault) = SpicyBridgeDocumentStore.parseJsonDocument(
+            docJson(
+                furigana = """[{"start":0,"end":3,"reading":"r"}]""",
+                layoutGroups = """[{"start":0,"end":3,"kind":"w","keepTogether":true,"confidence":0.8}]"""
+            ),
+            metadata
+        )
+        assertNull(validFault)
+        assertEquals(1, validDoc?.rows?.size)
+
+        val (oobRubyDoc, oobRubyFault) = SpicyBridgeDocumentStore.parseJsonDocument(
+            docJson(furigana = """[{"start":0,"end":4,"reading":"r"}]"""),
+            metadata
+        )
+        assertNull(oobRubyDoc)
+        assertEquals("malformed furigana 0..4", oobRubyFault)
+
+        val (nanConfDoc, nanConfFault) = SpicyBridgeDocumentStore.parseJsonDocument(
+            docJson(
+                layoutGroups = """[{"start":0,"end":3,"kind":"w","keepTogether":true,"confidence":"NaN"}]"""
+            ),
+            metadata
+        )
+        assertNull(nanConfDoc)
+        assertEquals("malformed layoutGroup confidence", nanConfFault)
+
+        val hugeFurigana = buildString {
+            append('[')
+            repeat(20_001) { i ->
+                if (i > 0) append(',')
+                append("""{"start":0,"end":1,"reading":"r"}""")
+            }
+            append(']')
+        }
+        val (oversizedRubyDoc, oversizedRubyFault) = SpicyBridgeDocumentStore.parseJsonDocument(
+            docJson(furigana = hugeFurigana),
+            metadata
+        )
+        assertNull(oversizedRubyDoc)
+        assertEquals("oversized furigana=20001", oversizedRubyFault)
+    }
+
+    @Test
     fun delayedFirstPipeCannotOverwriteCompletedSecondPipe() {
         val firstBytes = gzip("first")
         val secondBytes = gzip("second")

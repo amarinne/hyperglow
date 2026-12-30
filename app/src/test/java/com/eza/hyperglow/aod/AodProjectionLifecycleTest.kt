@@ -165,6 +165,15 @@ class AodProjectionLifecycleTest {
     }
 
     @Test
+    fun pauseConfirmationHeartbeatsKeepProvisionalStateFreshUntilConfirmation() {
+        val steps = AodProjectionEngine.pauseConfirmDelayStepsMs()
+        assertEquals(AodProjectionEngine.pauseConfirmWindowMs(), steps.sum())
+        assertTrue(steps.size > 1)
+        assertTrue(steps.all { it < 5_000L })
+        assertEquals(listOf(1_500L, 1_500L, 1_500L, 500L), steps)
+    }
+
+    @Test
     fun terminalInvalidationRejectsInFlightVisiblePublication() {
         val guard = ProjectionPublicationGuard()
         val state = state()

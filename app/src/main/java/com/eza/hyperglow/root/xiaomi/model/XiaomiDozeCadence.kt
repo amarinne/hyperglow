@@ -80,12 +80,27 @@ internal fun shouldSuppressXiaomiContainer(containerChildCount: Int): Boolean =
 /**
  * Xiaomi HyperOS / MIUI 16 ms Handler doze cadence driver.
  */
-internal class XiaomiHandlerDozeCadence : CanvasCadenceDriver {
+internal class XiaomiHandlerDozeCadence(
+    private val postDelayed: (View, Runnable, Long) -> Unit = { view, action, delay ->
+        view.postDelayed(action, delay)
+    },
+    private val removeCallbacks: (View, Runnable) -> Unit = { view, action ->
+        view.removeCallbacks(action)
+    }
+) : CanvasCadenceDriver {
     override val modeTag: String = "handler"
     override val suppressesOffBeatInvalidation: Boolean = false
 
+    private var activeCheck: (() -> Boolean)? = null
+    private var inactiveCallback: (() -> Unit)? = null
     private var tickCallback: (() -> Unit)? = null
-    private val frameRunnable = Runnable { tickCallback?.invoke() }
+    private val frameRunnable = Runnable {
+        if (activeCheck?.invoke() != true) {
+            inactiveCallback?.invoke()
+            return@Runnable
+        }
+        tickCallback?.invoke()
+    }
 
     override fun scheduleNext(
         view: View,
@@ -95,13 +110,18 @@ internal class XiaomiHandlerDozeCadence : CanvasCadenceDriver {
         onTick: () -> Unit,
         minIntervalFloorNanos: Long
     ) {
+        activeCheck = isActive
+        inactiveCallback = onInactive
         tickCallback = onTick
         val floorMs = (minIntervalFloorNanos / 1_000_000L).coerceAtLeast(0L)
-        view.postDelayed(frameRunnable, maxOf(delayMs, floorMs))
+        removeCallbacks(view, frameRunnable)
+        postDelayed(view, frameRunnable, maxOf(delayMs, floorMs))
     }
 
     override fun cancel(view: View) {
-        view.removeCallbacks(frameRunnable)
+        removeCallbacks(view, frameRunnable)
+        activeCheck = null
+        inactiveCallback = null
         tickCallback = null
     }
 }

@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.os.SystemClock
 import com.eza.hyperglow.logging.DiagnosticLoggingPreferences
 import com.eza.hyperglow.aod.setDiagnosticLogging
@@ -71,8 +72,96 @@ internal fun isDiagnosticCaptureExpired(startedAtElapsedMillis: Long, nowElapsed
     startedAtElapsedMillis < 0L || nowElapsedMillis < startedAtElapsedMillis ||
         nowElapsedMillis - startedAtElapsedMillis >= DiagnosticLimits.CAPTURE_TTL_MS
 
+/**
+ * A capture turns logging on for itself and puts the user's setting back when it ends. A switch the
+ * user moves while it runs becomes that setting; restoring the older one undid their choice up to
+ * half an hour later.
+ */
+internal fun recordLoggingChoiceDuringCapture(prefs: SharedPreferences, enabled: Boolean): Boolean =
+    !prefs.getBoolean(KEY_ACTIVE, false) ||
+        prefs.edit().putBoolean(KEY_PREVIOUS_LOGGING, enabled).commit()
+
+/** The user's own logging setting, which a running capture hides behind its temporary one. */
+internal fun loggingChoiceBehindCapture(prefs: SharedPreferences, effective: Boolean): Boolean =
+    if (prefs.getBoolean(KEY_ACTIVE, false)) prefs.getBoolean(KEY_PREVIOUS_LOGGING, false)
+    else effective
+
+/**
+ * Reads the logging choice to restore when ending [sessionReportId]. Re-reading preferences at
+ * session end rather than reusing the [DiagnosticCaptureSession] snapshot taken before log
+ * collection keeps a switch moved during collection. Returns null when the capture was already
+ * ended or replaced by a newer session.
+ */
+internal fun resolveLoggingChoiceForSessionEnd(
+    prefs: SharedPreferences,
+    sessionReportId: String,
+    fallbackPreviousLogging: Boolean
+): Boolean? {
+    if (!prefs.getBoolean(KEY_ACTIVE, false)) return null
+    val activeReportId = prefs.getString(KEY_REPORT_ID, "").orEmpty()
+    if (activeReportId.isNotEmpty() && activeReportId != sessionReportId) return null
+    return prefs.getBoolean(KEY_PREVIOUS_LOGGING, fallbackPreviousLogging)
+}
+
+internal fun endDiagnosticCaptureSession(
+    prefs: SharedPreferences,
+    session: DiagnosticCaptureSession,
+    event: DiagnosticCaptureLifecycleEvent,
+    applyDiagnosticLogging: (Boolean) -> Boolean,
+    clearSession: () -> Unit,
+    clearPendingDraft: () -> Unit,
+    cancelTimeout: () -> Unit
+): Boolean {
+    val latestChoice = resolveLoggingChoiceForSessionEnd(
+        prefs = prefs,
+        sessionReportId = session.reportId,
+        fallbackPreviousLogging = session.previousDiagnosticLogging
+    ) ?: return false
+    val action = resolveDiagnosticCaptureLifecycleAction(event, latestChoice)
+    if (!applyDiagnosticLogging(action.diagnosticLoggingEnabled)) return false
+    if (action.deleteActiveCaptureState) clearSession()
+    if (action.deletePendingDraft) clearPendingDraft()
+    cancelTimeout()
+    return true
+}
+
+internal suspend fun finishDiagnosticCapture(
+    session: DiagnosticCaptureSession,
+    collect: suspend () -> CapturedDiagnosticData,
+    endSession: () -> Boolean,
+    nowUtcMillis: () -> Long = System::currentTimeMillis
+): FinishedDiagnosticCapture? {
+    var restored = false
+    val data = try {
+        collect()
+    } finally {
+        restored = endSession()
+    }
+    if (!restored) return null
+    return FinishedDiagnosticCapture(
+        session = session,
+        finishedAtUtcMillis = nowUtcMillis(),
+        data = data
+    )
+}
+
+private const val KEY_ACTIVE = "active"
+private const val KEY_REPORT_ID = "report_id"
+private const val KEY_PREVIOUS_LOGGING = "previous_logging"
+
 internal object DiagnosticCaptureManager {
     private const val PREFS = "diagnostic_capture"
+
+    fun recordLoggingChoice(context: Context, enabled: Boolean): Boolean =
+        recordLoggingChoiceDuringCapture(
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE),
+            enabled
+        )
+
+    fun loggingChoice(context: Context): Boolean = loggingChoiceBehindCapture(
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE),
+        DiagnosticLoggingPreferences.read(context)
+    )
 
     fun activeSession(context: Context): DiagnosticCaptureSession? {
         expireIfNeeded(context)
@@ -111,24 +200,19 @@ internal object DiagnosticCaptureManager {
 
     suspend fun finish(context: Context): FinishedDiagnosticCapture? {
         val session = activeSession(context) ?: return null
-        var restored = false
-        val data = try {
-            withContext(Dispatchers.IO) {
-                DiagnosticCaptureCollector(DiagnosticRootProcessRunner)
-                    .collect(
-                        session.startedAtUtcMillis,
-                        context.applicationInfo.sourceDir,
-                        android.os.Process.myUid() / 100_000
-                    )
-            }
-        } finally {
-            restored = endSession(context, session, DiagnosticCaptureLifecycleEvent.FINISH)
-        }
-        if (!restored) return null
-        return FinishedDiagnosticCapture(
+        return finishDiagnosticCapture(
             session = session,
-            finishedAtUtcMillis = System.currentTimeMillis(),
-            data = data
+            collect = {
+                withContext(Dispatchers.IO) {
+                    DiagnosticCaptureCollector(DiagnosticRootProcessRunner)
+                        .collect(
+                            session.startedAtUtcMillis,
+                            context.applicationInfo.sourceDir,
+                            android.os.Process.myUid() / 100_000
+                        )
+                }
+            },
+            endSession = { endSession(context, session, DiagnosticCaptureLifecycleEvent.FINISH) }
         )
     }
 
@@ -176,17 +260,15 @@ internal object DiagnosticCaptureManager {
         context: Context,
         session: DiagnosticCaptureSession,
         event: DiagnosticCaptureLifecycleEvent
-    ): Boolean {
-        val action = resolveDiagnosticCaptureLifecycleAction(
-            event,
-            session.previousDiagnosticLogging
-        )
-        if (!setDiagnosticLogging(context, action.diagnosticLoggingEnabled)) return false
-        if (action.deleteActiveCaptureState) clearSession(context)
-        if (action.deletePendingDraft) DiagnosticDraftStore.clear(context)
-        cancelTimeout(context)
-        return true
-    }
+    ): Boolean = endDiagnosticCaptureSession(
+        prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE),
+        session = session,
+        event = event,
+        applyDiagnosticLogging = { enabled -> setDiagnosticLogging(context, enabled) },
+        clearSession = { clearSession(context) },
+        clearPendingDraft = { DiagnosticDraftStore.clear(context) },
+        cancelTimeout = { cancelTimeout(context) }
+    )
 
     private fun readSession(context: Context): DiagnosticCaptureSession? {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -243,13 +325,10 @@ internal object DiagnosticCaptureManager {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     )
 
-    private const val KEY_ACTIVE = "active"
-    private const val KEY_REPORT_ID = "report_id"
     private const val KEY_CATEGORY = "category"
     private const val KEY_DESCRIPTION = "description"
     private const val KEY_STARTED_WALL = "started_wall"
     private const val KEY_STARTED_ELAPSED = "started_elapsed"
-    private const val KEY_PREVIOUS_LOGGING = "previous_logging"
 }
 
 class DiagnosticCaptureTimeoutReceiver : BroadcastReceiver() {

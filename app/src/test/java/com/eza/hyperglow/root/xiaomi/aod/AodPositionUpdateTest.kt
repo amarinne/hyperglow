@@ -323,6 +323,18 @@ class AodPositionUpdateTest {
     }
 
     @Test
+    fun xiaomiBurnInMovesTheClockWhileItOwnsThePlacement() {
+        val controller = RomController()
+        for ((x, y) in listOf(0 to 24f, 6 to 60f, -6 to 90f)) {
+            val decision = requireNotNull(AodPositionHook.resolveDecision(controller, x, y)).decision
+            assertEquals(x, decision.appliedTranslationX)
+            assertEquals(y, decision.appliedTranslationY, 0f)
+            assertEquals(310 + y.toInt(), decision.clockTop)
+            assertFalse(decision.overridden)
+        }
+    }
+
+    @Test
     fun failedManagedAdvanceRollsBackOnlyUnchangedAttempt() {
         val attempted = managedAodClockDecision(
             "six_zone",
@@ -773,6 +785,15 @@ class AodPositionUpdateTest {
 
         @Suppress("unused")
         var mViewTop: Int = 310
+
+        @Suppress("unused")
+        var mViewHeight: Int = 400
+
+        @Suppress("unused")
+        var mMode: Int = 0
+
+        @Suppress("unused")
+        var mTranslationX: Int = 6
     }
 
     @Test

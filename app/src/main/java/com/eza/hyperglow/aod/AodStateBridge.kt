@@ -219,6 +219,24 @@ object AodStateBridge {
     }
 
     @Synchronized
+    fun refreshActiveHiddenState() {
+        val updatedAt = SystemClock.elapsedRealtime()
+        val refreshed = refreshHiddenPlaybackMessage(latestMessage, updatedAt) ?: return
+        latestMessage = refreshed
+        val keepAlive = AodStateWireMessage.KeepAlive(
+            revision = refreshed.revision,
+            userId = refreshed.userId,
+            updatedAtElapsedMs = updatedAt,
+            keepAlive = refreshed.keepAlive,
+            wakeSignal = refreshed.wakeSignal,
+            playbackActive = refreshed.playbackActive,
+            pauseRetentionEligible = refreshed.pauseRetentionEligible
+        )
+        val envelope = AodStateWireCodec.encode(keepAlive) ?: return
+        broadcast(AodStateWireBundleCodec.toBundle(envelope))
+    }
+
+    @Synchronized
     fun hasVisibleState(): Boolean = latestMessage is AodStateWireMessage.Snapshot
 
     private fun broadcast(state: Bundle) {
@@ -277,6 +295,17 @@ internal fun refreshAodStateWireSnapshot(
     updatedAtElapsedMs = updatedAtElapsedMs.coerceAtLeast(snapshot.updatedAtElapsedMs)
 )
 
+internal fun refreshHiddenPlaybackMessage(
+    message: AodStateWireMessage,
+    updatedAtElapsedMs: Long
+): AodStateWireMessage.Hidden? {
+    val hidden = message as? AodStateWireMessage.Hidden ?: return null
+    if (!hidden.playbackActive) return null
+    return hidden.copy(
+        updatedAtElapsedMs = updatedAtElapsedMs.coerceAtLeast(hidden.updatedAtElapsedMs)
+    )
+}
+
 internal fun encodeNormalizedAodStatePublication(
     state: AodDisplayState,
     revision: Long,
@@ -301,12 +330,64 @@ internal fun encodeNormalizedAodStatePublication(
     return AodStatePublication(deliveredMessage, envelope)
 }
 
+private fun String.sanitizeUtf16(): String {
+    var needsFix = false
+    var i = 0
+    while (i < length) {
+        val ch = this[i]
+        if (ch.isHighSurrogate()) {
+            if (i + 1 < length && this[i + 1].isLowSurrogate()) {
+                i += 2
+                continue
+            }
+            needsFix = true
+            break
+        } else if (ch.isLowSurrogate()) {
+            needsFix = true
+            break
+        }
+        i++
+    }
+    if (!needsFix) return this
+    val out = StringBuilder(length)
+    var index = 0
+    while (index < length) {
+        val ch = this[index]
+        when {
+            ch.isHighSurrogate() -> {
+                if (index + 1 < length && this[index + 1].isLowSurrogate()) {
+                    out.append(ch).append(this[index + 1])
+                    index += 2
+                } else {
+                    out.append('\uFFFD')
+                    index++
+                }
+            }
+            ch.isLowSurrogate() -> {
+                out.append('\uFFFD')
+                index++
+            }
+            else -> {
+                out.append(ch)
+                index++
+            }
+        }
+    }
+    return out.toString()
+}
+
+private fun clampToTrackDuration(valueMs: Long, durationMs: Long): Long {
+    val nonNegative = valueMs.coerceAtLeast(0L)
+    return if (durationMs > 0L) nonNegative.coerceAtMost(durationMs) else nonNegative
+}
+
 private fun normalizedDisplayWords(
     words: List<AodDisplayWord>,
     sourceTextLength: Int,
     trimmedTextLength: Int,
     trimOffset: Int,
-    maxWords: Int
+    maxWords: Int,
+    durationMs: Long
 ): List<AodDisplayWord> = words.asSequence()
     .take(maxWords.coerceAtLeast(0))
     .map { word ->
@@ -317,12 +398,13 @@ private fun normalizedDisplayWords(
             start = word.sourceStart,
             end = word.sourceEnd
         )
-        val startMs = word.startMs.coerceAtLeast(0L)
+        val startMs = clampToTrackDuration(word.startMs, durationMs)
         word.copy(
-            text = word.text.takeUtf16Prefix(AodStateWireLimits.MAX_LYRIC_CHARS),
-            romanized = word.romanized.takeUtf16Prefix(AodStateWireLimits.MAX_LYRIC_CHARS),
+            text = word.text.sanitizeUtf16().takeUtf16Prefix(AodStateWireLimits.MAX_LYRIC_CHARS),
+            romanized = word.romanized.sanitizeUtf16()
+                .takeUtf16Prefix(AodStateWireLimits.MAX_LYRIC_CHARS),
             startMs = startMs,
-            endMs = word.endMs.coerceAtLeast(startMs),
+            endMs = clampToTrackDuration(word.endMs, durationMs).coerceAtLeast(startMs),
             sourceStart = range.first,
             sourceEnd = range.second
         )
@@ -342,7 +424,8 @@ private fun normalizedDisplayRuby(
         if (end <= start) null else item.copy(
             start = start,
             end = end,
-            reading = item.reading.takeUtf16Prefix(AodStateWireLimits.MAX_LYRIC_CHARS)
+            reading = item.reading.sanitizeUtf16()
+                .takeUtf16Prefix(AodStateWireLimits.MAX_LYRIC_CHARS)
         )
     }
     .toList()
@@ -360,17 +443,21 @@ private fun normalizedDisplayLayoutGroups(
         if (end <= start) null else group.copy(
             start = start,
             end = end,
-            kind = group.kind.takeUtf16Prefix(AodStateWireLimits.MAX_METADATA_CHARS)
+            kind = group.kind.sanitizeUtf16()
+                .takeUtf16Prefix(AodStateWireLimits.MAX_METADATA_CHARS),
+            confidence = group.confidence.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.0
         )
     }
     .toList()
 
 internal fun normalizeAodDisplayState(state: AodDisplayState): AodDisplayState {
-    val original = state.original.trim().takeUtf16Prefix(AodStateWireLimits.MAX_LYRIC_CHARS)
-    val trimOffset = state.original.length - state.original.trimStart().length
+    val duration = state.durationMs.coerceIn(0L, AodStateWireLimits.MAX_MEDIA_DURATION_MS)
+    val sanitizedOriginal = state.original.sanitizeUtf16()
+    val original = sanitizedOriginal.trim().takeUtf16Prefix(AodStateWireLimits.MAX_LYRIC_CHARS)
+    val trimOffset = sanitizedOriginal.length - sanitizedOriginal.trimStart().length
     val words = normalizedDisplayWords(
-        state.words, state.original.length, original.length, trimOffset,
-        AodStateWireLimits.MAX_WORDS
+        state.words, sanitizedOriginal.length, original.length, trimOffset,
+        AodStateWireLimits.MAX_WORDS, duration
     )
     val ruby = normalizedDisplayRuby(
         state.ruby, original.length, trimOffset, AodStateWireLimits.MAX_RUBY
@@ -382,26 +469,28 @@ internal fun normalizeAodDisplayState(state: AodDisplayState): AodDisplayState {
     // The concurrent line shares the wire budgets with the primary, so it is
     // capped against the remainder to keep the combined snapshot encodable.
     val incomingSecond = state.secondLine?.takeIf { it.text.isNotBlank() }
-    val secondText = incomingSecond?.text?.trim()
-        ?.takeUtf16Prefix(AodStateWireLimits.MAX_LYRIC_CHARS).orEmpty()
-    val secondTrimOffset = (incomingSecond?.text?.length ?: 0) -
-        (incomingSecond?.text?.trimStart()?.length ?: 0)
+    val sanitizedSecondText = incomingSecond?.text?.sanitizeUtf16().orEmpty()
+    val secondText = sanitizedSecondText.trim()
+        .takeUtf16Prefix(AodStateWireLimits.MAX_LYRIC_CHARS)
+    val secondTrimOffset = sanitizedSecondText.length - sanitizedSecondText.trimStart().length
     val secondLine = if (incomingSecond == null || secondText.isBlank()) {
         null
     } else {
-        val secondStart = incomingSecond.lineStartMs.coerceAtLeast(0L)
+        val secondStart = clampToTrackDuration(incomingSecond.lineStartMs, duration)
         incomingSecond.copy(
             text = secondText,
-            romanized = incomingSecond.romanized.trim()
+            romanized = incomingSecond.romanized.sanitizeUtf16().trim()
                 .takeUtf16Prefix(AodStateWireLimits.MAX_LYRIC_CHARS),
-            translated = incomingSecond.translated.trim()
+            translated = incomingSecond.translated.sanitizeUtf16().trim()
                 .takeUtf16Prefix(AodStateWireLimits.MAX_LYRIC_CHARS),
             lineStartMs = secondStart,
-            lineEndMs = incomingSecond.lineEndMs.coerceAtLeast(secondStart),
+            lineEndMs = clampToTrackDuration(incomingSecond.lineEndMs, duration)
+                .coerceAtLeast(secondStart),
             words = normalizedDisplayWords(
-                incomingSecond.words, incomingSecond.text.length, secondText.length,
+                incomingSecond.words, sanitizedSecondText.length, secondText.length,
                 secondTrimOffset,
-                AodStateWireLimits.MAX_WORDS - words.size
+                AodStateWireLimits.MAX_WORDS - words.size,
+                duration
             ),
             ruby = normalizedDisplayRuby(
                 incomingSecond.ruby, secondText.length, secondTrimOffset,
@@ -413,8 +502,7 @@ internal fun normalizeAodDisplayState(state: AodDisplayState): AodDisplayState {
             )
         )
     }
-    val lineStart = state.lineStartMs.coerceAtLeast(0L)
-    val duration = state.durationMs.coerceIn(0L, AodStateWireLimits.MAX_MEDIA_DURATION_MS)
+    val lineStart = clampToTrackDuration(state.lineStartMs, duration)
     val position = state.positionMs.coerceAtLeast(0L).let {
         if (duration > 0L) it.coerceAtMost(duration) else it
     }
@@ -444,11 +532,14 @@ internal fun normalizeAodDisplayState(state: AodDisplayState): AodDisplayState {
             state.aodCanvasPaddingLandscapeYPercent
         ),
         original = original,
-        romanized = state.romanized.trim().takeUtf16Prefix(AodStateWireLimits.MAX_LYRIC_CHARS),
-        translated = state.translated.trim().takeUtf16Prefix(AodStateWireLimits.MAX_LYRIC_CHARS),
-        metadata = state.metadata.trim().takeUtf16Prefix(AodStateWireLimits.MAX_METADATA_CHARS),
+        romanized = state.romanized.sanitizeUtf16().trim()
+            .takeUtf16Prefix(AodStateWireLimits.MAX_LYRIC_CHARS),
+        translated = state.translated.sanitizeUtf16().trim()
+            .takeUtf16Prefix(AodStateWireLimits.MAX_LYRIC_CHARS),
+        metadata = state.metadata.sanitizeUtf16().trim()
+            .takeUtf16Prefix(AodStateWireLimits.MAX_METADATA_CHARS),
         lineStartMs = lineStart,
-        lineEndMs = state.lineEndMs.coerceAtLeast(lineStart),
+        lineEndMs = clampToTrackDuration(state.lineEndMs, duration).coerceAtLeast(lineStart),
         durationMs = duration,
         positionMs = position,
         sampledAtElapsedMs = state.sampledAtElapsedMs.coerceAtLeast(0L),

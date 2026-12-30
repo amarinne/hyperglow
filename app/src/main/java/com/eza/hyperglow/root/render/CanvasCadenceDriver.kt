@@ -1,6 +1,7 @@
 package com.eza.hyperglow.root.render
 
 import android.view.Choreographer
+import android.view.Display
 import android.view.View
 
 internal const val EFFECTIVE_ALPHA_THRESHOLD = 0.01f
@@ -14,7 +15,8 @@ internal data class EffectiveCadenceInputs(
     val effectiveAlpha: Float,
     val timedOrTransitionActive: Boolean,
     val handoffActive: Boolean = false,
-    val verifiedDozeHost: Boolean = false
+    val verifiedDozeHost: Boolean = false,
+    val panelDark: Boolean = false
 )
 
 internal fun isEffectiveCadenceActive(inputs: EffectiveCadenceInputs): Boolean =
@@ -27,7 +29,8 @@ internal fun isEffectiveCadenceActive(inputs: EffectiveCadenceInputs): Boolean =
         effectiveAlpha = inputs.effectiveAlpha,
         timedOrTransitionActive = inputs.timedOrTransitionActive,
         handoffActive = inputs.handoffActive,
-        verifiedDozeHost = inputs.verifiedDozeHost
+        verifiedDozeHost = inputs.verifiedDozeHost,
+        panelDark = inputs.panelDark
     )
 
 internal fun isEffectiveCadenceActive(
@@ -39,9 +42,11 @@ internal fun isEffectiveCadenceActive(
     effectiveAlpha: Float,
     timedOrTransitionActive: Boolean,
     handoffActive: Boolean,
-    verifiedDozeHost: Boolean
+    verifiedDozeHost: Boolean,
+    panelDark: Boolean
 ): Boolean =
     attached &&
+        !panelDark &&
         sceneActive &&
         ownVisible &&
         timedOrTransitionActive &&
@@ -49,6 +54,24 @@ internal fun isEffectiveCadenceActive(
             windowVisible &&
             aggregatedVisible &&
             (handoffActive || effectiveAlpha > EFFECTIVE_ALPHA_THRESHOLD))
+
+/**
+ * A dark panel shows no frame, so a frame loop on one only burns CPU. A phone in a pocket keeps the
+ * AOD surface attached with its display off for as long as the music plays. The owner has to
+ * re-evaluate the cadence when the display lights up: a view gets `onScreenStateChanged`, but a view
+ * in an overlay does not, so the AOD surface does it from its display listener.
+ */
+internal fun isPanelDark(view: View): Boolean = view.display?.state == Display.STATE_OFF
+
+/**
+ * Whether an `onDraw` pass needs to re-evaluate cadence. A draw requested by the active cadence
+ * tick just checked cadence on the same frame; non-cadence draws (initial draw, ancestor alpha
+ * reveal, or external invalidation) still re-sync so cadence can start.
+ */
+internal fun shouldSyncCadenceOnDraw(
+    fromCadenceTick: Boolean,
+    cadenceActive: Boolean
+): Boolean = !fromCadenceTick || !cadenceActive
 
 internal enum class CadenceChange { NONE, START, STOP }
 

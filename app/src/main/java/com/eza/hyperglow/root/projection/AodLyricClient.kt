@@ -35,13 +35,23 @@ private const val RETRY_DELAY_CAP_MS = 30_000L
  * it overwrite an undelivered snapshot left the projection one revision behind, rejecting every
  * keepalive that followed, and expiring five seconds later — which withdraws the AOD lifetime
  * guard, replays Xiaomi's hide, and drops the lyrics to the bottom of the screen mid-song.
+ *
+ * An older message never replaces a newer one: the projection rejects it on arrival, so the newer
+ * one it displaced would simply be lost. A full state still replaces a keepalive of its own
+ * revision whatever their stamps, because only the full state carries the lyric.
  */
 internal fun shouldReplacePendingState(
     pending: AodStateWireMessage?,
     incoming: AodStateWireMessage
-): Boolean = pending == null ||
-    incoming !is AodStateWireMessage.KeepAlive ||
-    pending is AodStateWireMessage.KeepAlive
+): Boolean {
+    if (pending == null) return true
+    val incomingIsKeepAlive = incoming is AodStateWireMessage.KeepAlive
+    val pendingIsKeepAlive = pending is AodStateWireMessage.KeepAlive
+    if (incomingIsKeepAlive && !pendingIsKeepAlive) return false
+    if (incoming.revision != pending.revision) return incoming.revision > pending.revision
+    return incomingIsKeepAlive != pendingIsKeepAlive ||
+        incoming.updatedAtElapsedMs >= pending.updatedAtElapsedMs
+}
 
 /**
  * Preserve a pending state while applying a newer same-revision heartbeat to its scalar fields. A
@@ -115,7 +125,11 @@ internal class AodLyricClient(
     private var connection: ServiceConnection? = null
     private var callback: IAodLyricCallback? = null
     private var bound = false
+    // Binder threads check both against the mailboxes, so every write happens under this monitor.
+    // Volatile covers the main-thread reads that do not take it.
+    @Volatile
     private var stopped = true
+    @Volatile
     private var bindingGeneration = 0L
     private var lastCapabilityReportGeneration = -1L
     private var lastCapabilityReportSignature: String? = null
@@ -210,7 +224,7 @@ internal class AodLyricClient(
                 return
             }
             synchronized(this@AodLyricClient) {
-                if (stopped) return
+                if (stopped || generation != bindingGeneration) return
                 val pending = pendingState.peek(bindingGeneration)
                 val merged = if (ownedMessage is AodStateWireMessage.KeepAlive) {
                     mergePendingKeepAlive(pending, ownedMessage)
@@ -229,7 +243,8 @@ internal class AodLyricClient(
                 } else if (!shouldReplacePendingState(pending, ownedMessage)) {
                     HookLogger.i(
                         TAG,
-                        "Keepalive coalesced behind snapshot revision=${ownedMessage.revision}"
+                        "State superseded by pending revision=${pending?.revision} " +
+                            "incoming=${ownedMessage.revision}"
                     )
                     return
                 }
@@ -299,7 +314,7 @@ internal class AodLyricClient(
         context = hostContext.applicationContext ?: hostContext
         bindingUser = UserHandle.getUserHandleForUid(userUid.toInt())
         bindUserId = userId
-        stopped = false
+        synchronized(this) { stopped = false }
         HostCapabilityRegistry.setReportChangedListener(::requestCapabilityReport)
         HookLogger.bootstrap(TAG, "bridge_bind_requested user=${userId.coerceIn(-1, 99_999)}")
         attemptBind()
@@ -309,7 +324,7 @@ internal class AodLyricClient(
         if (stopped || bound) return
         val appContext = context ?: return
         val user = bindingUser ?: return
-        val generation = ++bindingGeneration
+        val generation = synchronized(this) { ++bindingGeneration }
         bindAttemptCount++
         retryAttempt++
         val registeredCallback = createCallback(generation)
@@ -363,11 +378,11 @@ internal class AodLyricClient(
     private fun resetBindingAndRetry(generation: Long, serviceConnection: ServiceConnection) {
         mainHandler.post {
             if (stopped || generation != bindingGeneration || connection !== serviceConnection) return@post
-            bindingGeneration++
             mainHandler.removeCallbacks(connectWatchdog)
             mainHandler.removeCallbacks(deliverConfiguration)
             mainHandler.removeCallbacks(deliverState)
             synchronized(this) {
+                bindingGeneration++
                 pendingConfiguration.clear()
                 pendingState.clear()
             }
@@ -405,16 +420,16 @@ internal class AodLyricClient(
     override fun unbind() {
         HostCapabilityRegistry.setReportChangedListener(null)
         mainHandler.removeCallbacks(deliverCapabilityReport)
-        stopped = true
-        bindingGeneration++
+        synchronized(this) {
+            stopped = true
+            bindingGeneration++
+            pendingConfiguration.clear()
+            pendingState.clear()
+        }
         mainHandler.removeCallbacks(connectWatchdog)
         mainHandler.removeCallbacks(retry)
         mainHandler.removeCallbacks(deliverConfiguration)
         mainHandler.removeCallbacks(deliverState)
-        synchronized(this) {
-            pendingConfiguration.clear()
-            pendingState.clear()
-        }
         try {
             callback?.let {
                 try {

@@ -69,14 +69,49 @@ class ConfigBackupCodecTest {
     }
 
     @Test
-    fun numericStringValueSurvivesAsAStringNotANumber() {
-        val preferences = nonDefaultPreferences().copy(fontFamily = "100")
-
+    fun numericStringValueIsReadAsAStringAndNormalized() {
         val result = ConfigBackupCodec.decode(
-            ConfigBackupCodec.encode(preferences, null).toByteArray()
+            ConfigBackupCodec.encode(nonDefaultPreferences().copy(fontFamily = "100"), null)
+                .toByteArray()
         )
 
-        assertEquals("100", (result as ConfigBackupDecodeResult.Success).preferences.fontFamily)
+        assertEquals("spotify", (result as ConfigBackupDecodeResult.Success).preferences.fontFamily)
+    }
+
+    @Test
+    fun unsupportedValuesDecodeToWhatTheNextPreferenceReadWouldReturn() {
+        val edited = nonDefaultPreferences().copy(
+            alignment = "x", secondaryMode = "x", overflowMode = "x", metadataVisible = "x",
+            metadataAnchor = "x", metadataLayout = "x", weight = "x", textSize = "x",
+            fontFamily = "x", animation = "x", glow = "x", burnInPattern = "x",
+            burnInIntervalMs = 1L, pauseLingerMs = 7L
+        )
+
+        val decoded = (
+            ConfigBackupCodec.decode(ConfigBackupCodec.encode(edited, null).toByteArray())
+                as ConfigBackupDecodeResult.Success
+            ).preferences
+
+        val defaults = AodRenderConfig.DEFAULTS
+        assertEquals(
+            edited.copy(
+                alignment = defaults.alignment,
+                secondaryMode = defaults.secondaryMode,
+                overflowMode = defaults.overflowMode,
+                metadataVisible = defaults.metadataVisible,
+                metadataAnchor = defaults.metadataAnchor,
+                metadataLayout = defaults.metadataLayout,
+                weight = defaults.weight,
+                textSize = defaults.textSize,
+                fontFamily = defaults.fontFamily,
+                animation = defaults.animation,
+                glow = defaults.glow,
+                burnInPattern = defaults.burnInPattern,
+                burnInIntervalMs = 30_000L,
+                pauseLingerMs = defaults.pauseLingerMs
+            ),
+            decoded
+        )
     }
 
     @Test

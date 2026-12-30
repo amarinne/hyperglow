@@ -532,15 +532,77 @@ internal fun estimatedLockscreenSceneHeight(
         metadataHeight + progressHeight + cardPadding) * density
 }
 
+/**
+ * How far the media card moves up to make room for lyrics. It is sized for ordinary lyric lines and
+ * takes no snapshot on purpose: a song intro is laid out taller, and sizing the shift for it moved
+ * the card, and the skip button on it, away and back on every song change.
+ */
+internal fun lockscreenMediaCardShift(
+    profile: CompiledSurfaceProfile,
+    hostHeight: Int,
+    density: Float,
+    fontScale: Float,
+    mediaCardTop: Int,
+    lyricTop: Int,
+    mediaCardGap: Int
+): Int {
+    val lyricHeight = minOf(
+        hostHeight * profile.maxHeightFraction,
+        estimatedLockscreenSceneHeight(profile, density, fontScale)
+    ).roundToInt().coerceAtLeast((MIN_HEIGHT_DP * density).roundToInt())
+    val room = mediaCardTop - lyricTop
+    // Below the card, lyrics take the place the card leaves. Above it they need their own room.
+    val available = if (profile.anchor == "above_media") room - mediaCardGap - lyricHeight else room
+    return minOf(lyricHeight + mediaCardGap, available.coerceAtLeast(0))
+}
+
+/**
+ * Whether a refresh has anything to lay out, reveal, or take down. Keyguard layout passes, lyric
+ * lines, and heartbeats all request one, also while lock screen lyrics are off or nothing plays, and
+ * each pass measures the clock and every notification row through reflection.
+ */
+internal fun needsLockscreenSceneRefresh(
+    snapshotEligible: Boolean,
+    surfaceHidden: Boolean,
+    reverseAnchorPending: Boolean,
+    traceEnabled: Boolean
+): Boolean = snapshotEligible || !surfaceHidden || reverseAnchorPending || traceEnabled
+
+/**
+ * Minimum outer height for a song-change intro kept at lyric height (Below media player),
+ * preserving [MIN_HEIGHT_DP] of inner lyric canvas after card vertical insets and any progress bar
+ * so long wrapped titles do not shrink to unreadable sizes or clip at lyric line limits 1 and 2.
+ */
+internal fun minimumLockscreenIntroSceneHeight(
+    profile: CompiledSurfaceProfile,
+    density: Float,
+    progressHeightWithGap: Float
+): Float {
+    val cardVerticalInset = if (profile.backgroundStyle == "card") {
+        CARD_VERTICAL_PADDING_DP * 2f
+    } else {
+        0f
+    }
+    return (MIN_HEIGHT_DP + cardVerticalInset) * density + progressHeightWithGap
+}
+
 internal fun resolveLockscreenScenePlacement(
     profile: CompiledSurfaceProfile,
     freeRegion: PlacementRect,
     hostHeight: Int,
     density: Float,
     fontScale: Float,
-    snapshot: LyricSnapshot?
+    snapshot: LyricSnapshot?,
+    introKeepsLyricHeight: Boolean = false
 ): ResolvedPlacement {
     val isCredit = snapshot?.textSizeMode == "credit"
+    val isIntro = snapshot != null && isSongChangeMetadataPlaceholder(
+        snapshot.original,
+        snapshot.metadata,
+        snapshot.lineStartMs,
+        snapshot.lineEndMs,
+        snapshot.words.any { it.endMs > it.startMs }
+    )
     val widgets = if (isCredit) profile.widgets.filterNot { it.type == "metadata" }
     else profile.widgets
     val metadataHeight = if (profile.metadataVisible &&
@@ -551,9 +613,20 @@ internal fun resolveLockscreenScenePlacement(
     } else {
         0f
     }
+    val estimatedHeight = estimatedLockscreenSceneHeight(
+        profile, density, fontScale, snapshot.takeUnless { introKeepsLyricHeight }
+    )
+    val boundedEstimate = if (introKeepsLyricHeight && isIntro) {
+        maxOf(
+            estimatedHeight,
+            minimumLockscreenIntroSceneHeight(profile, density, progressHeightWithGap)
+        )
+    } else {
+        estimatedHeight
+    }
     val desiredHeight = if (isCredit) freeRegion.height else minOf(
         hostHeight * profile.maxHeightFraction,
-        estimatedLockscreenSceneHeight(profile, density, fontScale, snapshot)
+        boundedEstimate
     )
     val measurements = widgets.mapNotNull { widget ->
         when (widget.type) {
@@ -741,6 +814,36 @@ internal class LatestFrameRequestGate {
 
     fun cancel() {
         pending = false
+    }
+}
+
+/**
+ * Coalesces refreshes onto the next frame, or onto the Handler while dozing. HyperOS throttles the
+ * Choreographer in doze, so a frame requested just before the dim edge may never run; [refreshNow]
+ * withdraws it, or its pending gate would swallow every later request.
+ */
+internal class LockscreenRefreshScheduler(
+    private val postFrame: (Runnable) -> Boolean,
+    private val postHandler: (Runnable) -> Unit,
+    private val cancelPosted: (Runnable) -> Unit,
+    private val refresh: () -> Unit
+) {
+    private val gate = LatestFrameRequestGate()
+    private val pass = Runnable { if (gate.consume()) refresh() }
+
+    fun request(dozing: Boolean) {
+        if (!gate.request()) return
+        if (dozing || !postFrame(pass)) postHandler(pass)
+    }
+
+    fun refreshNow() {
+        cancel()
+        refresh()
+    }
+
+    fun cancel() {
+        cancelPosted(pass)
+        gate.cancel()
     }
 }
 

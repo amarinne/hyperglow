@@ -163,6 +163,33 @@ class XiaomiAodFallbackPolicyTest {
     }
 
     @Test
+    fun handlerDozeCadenceRemovesPendingCallbackBeforeRescheduling() {
+        val pending = ArrayList<Pair<Runnable, Long>>()
+        val driver = XiaomiHandlerDozeCadence(
+            postDelayed = { _, action, delay -> pending += action to delay },
+            removeCallbacks = { _, action -> pending.removeAll { it.first === action } }
+        )
+        // Unsafe allocation avoids Android View constructor stubs on the JVM while satisfying View type.
+        val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe").apply {
+            isAccessible = true
+        }
+        val unsafe = unsafeField.get(null) as sun.misc.Unsafe
+        val stubView = unsafe.allocateInstance(android.view.View::class.java) as android.view.View
+        var ticks = 0
+
+        driver.scheduleNext(stubView, 16L, { true }, {}, { ticks++ })
+        driver.scheduleNext(stubView, 42L, { true }, {}, { ticks++ })
+
+        assertEquals(1, pending.size)
+        assertEquals(42L, pending.single().second)
+        pending.single().first.run()
+        assertEquals(1, ticks)
+
+        driver.cancel(stubView)
+        assertTrue(pending.isEmpty())
+    }
+
+    @Test
     fun hostDrawWakeLockReportsEveryUnusableShapeSoTheCallerTakesItsOwnLock() {
         val working = WorkingWakeLock()
         assertEquals(AodDrawWakePulseResult.SUCCESS, pulseHostDrawWakeLock(working, 5_500L).result)

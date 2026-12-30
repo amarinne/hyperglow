@@ -80,7 +80,7 @@ import androidx.compose.ui.unit.sp
 import com.eza.hyperglow.BuildConfig
 import com.eza.hyperglow.R
 import com.eza.hyperglow.logging.AppLog
-import com.eza.hyperglow.logging.DiagnosticLoggingPreferences
+import com.eza.hyperglow.diagnostics.DiagnosticCaptureManager
 import com.eza.hyperglow.root.utils.ShellUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -167,7 +167,7 @@ class MainActivity : ComponentActivity() {
         session = SettingsSession(
             initialConfig = AodRenderPreferences.read(this),
             initialDocument = CustomizationRepository.loadDocument(this),
-            initialDiagnosticLogging = DiagnosticLoggingPreferences.read(this),
+            initialDiagnosticLogging = DiagnosticCaptureManager.loggingChoice(this),
             initialCapabilityReport = XiaomiCapabilityStore.read(this),
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1)),
             store = PreferenceSettingsStore(applicationContext),
@@ -287,26 +287,26 @@ private fun SurfaceAppearanceSettings(session: SettingsSession, surface: String)
         }
     }
 
-    SmallTitle(text = stringResource(R.string.section_appearance))
     if (!isAod || !renderConfig.suppressStockAodContent) {
-    SettingsCard {
-        AodChoiceRow(AodChoiceKind.POSITION, profile.anchor) {
-            val options = if (isAod) {
-                listOf("below_stock_clock", "screen_center", "screen_top_safe", "screen_bottom_safe", "custom_vertical_bias")
-            } else {
-                listOf("below_stock_clock", "above_media", "below_media", "screen_center", "screen_top_safe", "screen_bottom_safe", "custom_vertical_bias")
+        SmallTitle(text = stringResource(R.string.section_appearance))
+        SettingsCard {
+            AodChoiceRow(AodChoiceKind.POSITION, profile.anchor) {
+                val options = if (isAod) {
+                    listOf("below_stock_clock", "screen_center", "screen_top_safe", "screen_bottom_safe", "custom_vertical_bias")
+                } else {
+                    listOf("below_stock_clock", "above_media", "below_media", "screen_center", "screen_top_safe", "screen_bottom_safe", "custom_vertical_bias")
+                }
+                choose(AodChoiceKind.POSITION, options, profile.anchor) { value -> update { it.copy(anchor = value) } }
             }
-            choose(AodChoiceKind.POSITION, options, profile.anchor) { value -> update { it.copy(anchor = value) } }
+            PercentSliderPreference(title = stringResource(R.string.choice_width), percent = (profile.widthFraction * 100).roundToInt(), range = 40..100, step = 1, onPercentChange = { value -> update { it.copy(widthFraction = value / 100f) } })
+            if (profile.anchor == "custom_vertical_bias") {
+                CanvasAnchorPreference(stringResource(R.string.choice_vertical_position), profile.verticalBias) { value -> update { it.copy(verticalBias = value) } }
+            }
+            PercentSliderPreference(title = stringResource(R.string.choice_height), percent = (profile.maxHeightFraction * 100).roundToInt(), range = 15..(if (isAod) 90 else 80), step = 1, onPercentChange = { value -> update { it.copy(maxHeightFraction = value / 100f) } })
+            if (!isAod) AodChoiceRow(AodChoiceKind.OVERLAP, profile.collisionPolicy) {
+                choose(AodChoiceKind.OVERLAP, listOf("avoid", "hide_scene"), profile.collisionPolicy) { value -> update { it.copy(collisionPolicy = value) } }
+            }
         }
-        PercentSliderPreference(title = stringResource(R.string.choice_width), percent = (profile.widthFraction * 100).roundToInt(), range = 40..100, step = 1, onPercentChange = { value -> update { it.copy(widthFraction = value / 100f) } })
-        if (profile.anchor == "custom_vertical_bias") {
-            CanvasAnchorPreference(stringResource(R.string.choice_vertical_position), profile.verticalBias) { value -> update { it.copy(verticalBias = value) } }
-        }
-        PercentSliderPreference(title = stringResource(R.string.choice_height), percent = (profile.maxHeightFraction * 100).roundToInt(), range = 15..(if (isAod) 90 else 80), step = 1, onPercentChange = { value -> update { it.copy(maxHeightFraction = value / 100f) } })
-        if (!isAod) AodChoiceRow(AodChoiceKind.OVERLAP, profile.collisionPolicy) {
-            choose(AodChoiceKind.OVERLAP, listOf("avoid", "hide_scene"), profile.collisionPolicy) { value -> update { it.copy(collisionPolicy = value) } }
-        }
-    }
     }
     SmallTitle(text = stringResource(R.string.section_text_language))
     SettingsCard {
@@ -1359,15 +1359,9 @@ private fun supportStateLabel(
 
 
 private fun pauseLingerLabel(context: android.content.Context, value: Long): String =
-    context.getString(
-        when (value) {
-            0L -> R.string.duration_clear_immediately
-            10_000L -> R.string.duration_10_seconds
-            30_000L -> R.string.duration_30_seconds
-            -1L -> R.string.duration_keep_indefinitely
-            else -> R.string.duration_5_seconds
-        }
-    )
+    pauseLingerVisibleSeconds(value)?.let { context.getString(R.string.duration_n_seconds, it) }
+        ?: context.getString(R.string.duration_keep_indefinitely)
+
 
 
 private fun keepAwakeDurationLabel(context: android.content.Context, value: Long): String =

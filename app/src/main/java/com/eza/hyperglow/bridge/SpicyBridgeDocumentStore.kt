@@ -322,9 +322,12 @@ internal data class SpicyDocumentSessionIdentity(
 )
 
 internal class SpicyDocumentCommitOrder {
+    private data class ClearFence(val clearedGeneration: Long, val clearRevision: Long)
+
     private var session: SpicyDocumentSessionIdentity? = null
     private var revision = -1L
     private var arrival = 0L
+    private val clearFences = HashMap<String, ArrayList<ClearFence>>()
 
     /**
      * The arrival revision for the next document.
@@ -338,13 +341,39 @@ internal class SpicyDocumentCommitOrder {
     @Synchronized
     fun nextArrivalRevision(): Long = ++arrival
 
+    /**
+     * Records a synchronous `clearState` fence so an older document still parsing on the worker
+     * executor cannot commit after the clear already ran, while a fresh document arriving after
+     * the clear (even at the same generation) receives a higher revision and still commits.
+     */
+    @Synchronized
+    fun recordClear(producerId: String, generation: Long) {
+        if (producerId.isBlank() || generation < 0L) return
+        val fence = ++arrival
+        val fences = clearFences.getOrPut(producerId) { ArrayList() }
+        fences.removeAll { it.clearedGeneration <= generation }
+        fences.add(ClearFence(generation, fence))
+        if (fences.size > MAX_CLEAR_FENCES_PER_PRODUCER) {
+            fences.removeAt(0)
+        }
+    }
+
     @Synchronized
     fun accept(identity: SpicyDocumentSessionIdentity, nextRevision: Long): Boolean {
         if (nextRevision < 0L) return false
+        val fences = clearFences[identity.producerId]
+        if (fences != null && fences.any {
+                nextRevision <= it.clearRevision && identity.generation <= it.clearedGeneration
+            }
+        ) return false
         if (identity == session && nextRevision <= revision) return false
         session = identity
         revision = nextRevision
         return true
+    }
+
+    companion object {
+        private const val MAX_CLEAR_FENCES_PER_PRODUCER = 32
     }
 }
 
@@ -410,6 +439,7 @@ object SpicyBridgeDocumentStore {
     private const val MAX_COMPRESSED_BYTES = MAX_DOCUMENT_COMPRESSED_BYTES
     private const val MAX_ROWS = 5_000
     private const val MAX_WORDS = 20_000
+    private const val MAX_RUBY = 20_000
     private const val MAX_LAYOUT_GROUPS = 20_000
     private const val MAX_TEXT = 8_192
 
@@ -453,110 +483,136 @@ object SpicyBridgeDocumentStore {
                 ParcelFileDescriptor.AutoCloseInputStream(fd),
                 metadata.compressedBytes
             )
-            val root = Json.parseToJsonElement(bytes.toString(Charsets.UTF_8)).jsonObject
-            val documentVersion = root.requiredInt("version")
-            if (documentVersion != metadata.documentVersion ||
-                root.requiredString("producerId") != producerId ||
-                root.requiredInt("generation") != generation ||
-                root.requiredString("trackUri") != trackUri) return "payload-identity-mismatch"
-
-            val rowsJson = root["rows"]?.jsonArray ?: return "malformed rows-missing"
-            if (rowsJson.size > MAX_ROWS) return "oversized rows=${rowsJson.size}"
-            var wordCount = 0
-            var layoutGroupCount = 0
-            val rows = rowsJson.map { element ->
-                val row = element.jsonObject
-                val wordsJson = row["words"]?.jsonArray ?: JsonArray(emptyList())
-                wordCount += wordsJson.size
-                if (wordCount > MAX_WORDS) return "oversized words=$wordCount"
-                val startMs = row.requiredLong("startMs")
-                val endMs = row.requiredLong("endMs")
-                val fillEndMs = row.requiredLong("fillEndMs")
-                if (startMs < 0L || endMs < startMs || fillEndMs < startMs) {
-                    return "malformed row start=$startMs end=$endMs fillEnd=$fillEndMs"
-                }
-                SpicyBridgeRow(
-                    role = row.requiredString("role").also {
-                        if (it !in setOf("LEAD", "BACKGROUND", "INTERLUDE")) {
-                            return "malformed role=$it"
-                        }
-                    },
-                    startMs = startMs,
-                    endMs = endMs,
-                    fillEndMs = fillEndMs,
-                    alignedRight = row.requiredBoolean("alignedRight"),
-                    text = row.boundedString("text"),
-                    romanized = row.boundedString("romanized"),
-                    translated = row.boundedString("translated"),
-                    words = wordsJson.map { wordElement ->
-                        val word = wordElement.jsonObject
-                        val wordStart = word.requiredLong("startMs")
-                        val wordEnd = word.requiredLong("endMs")
-                        if (wordStart < 0L || wordEnd < wordStart) {
-                            return "malformed word start=$wordStart end=$wordEnd"
-                        }
-                        val sourceRange = normalizeSpicySourceRange(
-                            row.requiredString("text").length,
-                            word.optionalInt("sourceStart", -1),
-                            word.optionalInt("sourceEnd", -1)
-                        )
-                        SpicyBridgeWord(
-                            word.boundedString("text"),
-                            word.boundedString("romanized"),
-                            wordStart,
-                            wordEnd,
-                            normalizeSpicyBoundaryAfter(
-                                documentVersion,
-                                word["boundaryAfter"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull(),
-                                word["partOfWord"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull()
-                            ) ?: return "malformed word-boundary",
-                            sourceRange.first,
-                            sourceRange.second
-                        )
-                    },
-                    ruby = (row["furigana"]?.jsonArray ?: JsonArray(emptyList())).map { rubyElement ->
-                        val ruby = rubyElement.jsonObject
-                        val start = ruby.requiredInt("start")
-                        val end = ruby.requiredInt("end")
-                        if (start < 0 || end < start) return "malformed furigana $start..$end"
-                        SpicyBridgeRuby(start, end, ruby.boundedString("reading"))
-                    },
-                    layoutGroups = (row["layoutGroups"]?.jsonArray ?: JsonArray(emptyList())).map { groupElement ->
-                        layoutGroupCount++
-                        if (layoutGroupCount > MAX_LAYOUT_GROUPS) {
-                            return "oversized layoutGroups=$layoutGroupCount"
-                        }
-                        val group = groupElement.jsonObject
-                        val start = group.requiredInt("start")
-                        val end = group.requiredInt("end")
-                        if (start < 0 || end <= start ||
-                            end > row.requiredString("text").length
-                        ) return "malformed layoutGroup $start..$end"
-                        SpicyBridgeLayoutGroup(
-                            start,
-                            end,
-                            group.boundedString("kind"),
-                            group.requiredBoolean("keepTogether"),
-                            group.requiredDouble("confidence").coerceIn(0.0, 1.0)
-                        )
-                    }
-                )
-            }
-
-            val document = SpicyBridgeDocument(
-                producerId,
-                generation,
-                trackUri,
-                root.boundedString("provider"),
-                root.boundedString("language"),
-                root.boundedString("type"),
-                root.requiredLong("durationMs"),
-                root.requiredInt("processingVersion"),
-                rows,
-                decodeSpicyResponseCredit(root)
+            val (document, parseFault) = parseJsonDocument(
+                bytes.toString(Charsets.UTF_8),
+                metadata
             )
+            if (parseFault != null || document == null) return parseFault ?: "parse-failed"
             return commit(metadata, arrivalRevision, document)
         }
+    }
+
+    internal fun parseJsonDocument(
+        rawJson: String,
+        metadata: SpicyBridgeDocumentMetadata
+    ): Pair<SpicyBridgeDocument?, String?> {
+        val producerId = metadata.producerId
+        val generation = metadata.generation
+        val trackUri = metadata.trackUri
+        val root = Json.parseToJsonElement(rawJson).jsonObject
+        val documentVersion = root.requiredInt("version")
+        if (documentVersion != metadata.documentVersion ||
+            root.requiredString("producerId") != producerId ||
+            root.requiredInt("generation") != generation ||
+            root.requiredString("trackUri") != trackUri
+        ) return null to "payload-identity-mismatch"
+
+        val rowsJson = root["rows"]?.jsonArray ?: return null to "malformed rows-missing"
+        if (rowsJson.size > MAX_ROWS) return null to "oversized rows=${rowsJson.size}"
+        var wordCount = 0
+        var rubyCount = 0
+        var layoutGroupCount = 0
+        val rows = rowsJson.map { element ->
+            val row = element.jsonObject
+            val wordsJson = row["words"]?.jsonArray ?: JsonArray(emptyList())
+            wordCount += wordsJson.size
+            if (wordCount > MAX_WORDS) return null to "oversized words=$wordCount"
+            val startMs = row.requiredLong("startMs")
+            val endMs = row.requiredLong("endMs")
+            val fillEndMs = row.requiredLong("fillEndMs")
+            if (startMs < 0L || endMs < startMs || fillEndMs < startMs) {
+                return null to "malformed row start=$startMs end=$endMs fillEnd=$fillEndMs"
+            }
+            val rowText = row.boundedString("text")
+            SpicyBridgeRow(
+                role = row.requiredString("role").also {
+                    if (it !in setOf("LEAD", "BACKGROUND", "INTERLUDE")) {
+                        return null to "malformed role=$it"
+                    }
+                },
+                startMs = startMs,
+                endMs = endMs,
+                fillEndMs = fillEndMs,
+                alignedRight = row.requiredBoolean("alignedRight"),
+                text = rowText,
+                romanized = row.boundedString("romanized"),
+                translated = row.boundedString("translated"),
+                words = wordsJson.map { wordElement ->
+                    val word = wordElement.jsonObject
+                    val wordStart = word.requiredLong("startMs")
+                    val wordEnd = word.requiredLong("endMs")
+                    if (wordStart < 0L || wordEnd < wordStart) {
+                        return null to "malformed word start=$wordStart end=$wordEnd"
+                    }
+                    val sourceRange = normalizeSpicySourceRange(
+                        rowText.length,
+                        word.optionalInt("sourceStart", -1),
+                        word.optionalInt("sourceEnd", -1)
+                    )
+                    SpicyBridgeWord(
+                        word.boundedString("text"),
+                        word.boundedString("romanized"),
+                        wordStart,
+                        wordEnd,
+                        normalizeSpicyBoundaryAfter(
+                            documentVersion,
+                            word["boundaryAfter"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull(),
+                            word["partOfWord"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull()
+                        ) ?: return null to "malformed word-boundary",
+                        sourceRange.first,
+                        sourceRange.second
+                    )
+                },
+                ruby = (row["furigana"]?.jsonArray ?: JsonArray(emptyList())).map { rubyElement ->
+                    rubyCount++
+                    if (rubyCount > MAX_RUBY) return null to "oversized furigana=$rubyCount"
+                    val ruby = rubyElement.jsonObject
+                    val start = ruby.requiredInt("start")
+                    val end = ruby.requiredInt("end")
+                    if (start < 0 || end < start || end > rowText.length) {
+                        return null to "malformed furigana $start..$end"
+                    }
+                    SpicyBridgeRuby(start, end, ruby.boundedString("reading"))
+                },
+                layoutGroups = (row["layoutGroups"]?.jsonArray ?: JsonArray(emptyList())).map { groupElement ->
+                    layoutGroupCount++
+                    if (layoutGroupCount > MAX_LAYOUT_GROUPS) {
+                        return null to "oversized layoutGroups=$layoutGroupCount"
+                    }
+                    val group = groupElement.jsonObject
+                    val start = group.requiredInt("start")
+                    val end = group.requiredInt("end")
+                    if (start < 0 || end <= start || end > rowText.length) {
+                        return null to "malformed layoutGroup $start..$end"
+                    }
+                    val confidence = group.requiredDouble("confidence")
+                    if (!confidence.isFinite()) {
+                        return null to "malformed layoutGroup confidence"
+                    }
+                    SpicyBridgeLayoutGroup(
+                        start,
+                        end,
+                        group.boundedString("kind"),
+                        group.requiredBoolean("keepTogether"),
+                        confidence.coerceIn(0.0, 1.0)
+                    )
+                }
+            )
+        }
+
+        val document = SpicyBridgeDocument(
+            producerId,
+            generation,
+            trackUri,
+            root.boundedString("provider"),
+            root.boundedString("language"),
+            root.boundedString("type"),
+            root.requiredLong("durationMs"),
+            root.requiredInt("processingVersion"),
+            rows,
+            decodeSpicyResponseCredit(root)
+        )
+        return document to null
     }
 
     @Synchronized
@@ -577,6 +633,7 @@ object SpicyBridgeDocumentStore {
 
     @Synchronized
     fun clear(producerId: String, generation: Long) {
+        commitOrder.recordClear(producerId, generation)
         mutableState.value?.let {
             if (it.producerId == producerId && generation >= it.generation) mutableState.value = null
         }

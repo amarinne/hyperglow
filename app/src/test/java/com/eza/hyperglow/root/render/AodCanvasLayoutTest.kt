@@ -898,6 +898,7 @@ class AodCanvasLayoutTest {
             )
         )
         assertFalse(isEffectiveCadenceActive(active.copy(attached = false)))
+        assertFalse(isEffectiveCadenceActive(active.copy(panelDark = true)))
         assertEquals(0L, frameIntervalForTiming(false, true))
         assertEquals(0L, frameIntervalForTiming(true, false))
     }
@@ -917,6 +918,7 @@ class AodCanvasLayoutTest {
 
         assertTrue(isEffectiveCadenceActive(doze))
         assertFalse(isEffectiveCadenceActive(doze.copy(attached = false)))
+        assertFalse(isEffectiveCadenceActive(doze.copy(panelDark = true)))
         assertFalse(isEffectiveCadenceActive(doze.copy(sceneActive = false)))
         assertFalse(isEffectiveCadenceActive(doze.copy(ownVisible = false)))
         assertFalse(isEffectiveCadenceActive(doze.copy(timedOrTransitionActive = false)))

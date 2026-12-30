@@ -61,8 +61,12 @@ internal class LyricProducerArbiter(private val producers: List<LyricProducer>) 
     fun clearDocument() = mutableActive.value.clearDocument()
 
     fun start(source: LyricSource = LyricSource.SPICY) {
-        select(source)
-        mutableActive.value.start()
+        val next = producers.firstOrNull { it.source == source }
+        if (next != null && next !== mutableActive.value) {
+            select(source)
+        } else {
+            mutableActive.value.start()
+        }
     }
 
     fun select(source: LyricSource) {

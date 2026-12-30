@@ -175,30 +175,34 @@ internal object DiagnosticReportFactory {
                 diagnosticLoggingAvailable = BuildConfig.TRACE_LOGGING_AVAILABLE,
                 diagnosticLoggingEnabled = diagnosticLoggingEnabled,
                 rootAccessStatus = captured.rootAccessStatus,
-                currentMediaEvidence = producer?.takeIf {
-                    it.trackUri.startsWith("spotify:track:") && it.title.isNotBlank()
-                }?.let {
-                    DiagnosticMediaEvidence(
-                        present = true,
-                        trackUri = it.trackUri.utf8Prefix(DiagnosticLimits.MEDIA_METADATA_BYTES),
-                        title = it.title.utf8Prefix(DiagnosticLimits.MEDIA_METADATA_BYTES),
-                        artist = it.artist.utf8Prefix(DiagnosticLimits.MEDIA_METADATA_BYTES),
-                        album = it.album.utf8Prefix(DiagnosticLimits.MEDIA_METADATA_BYTES),
-                        source = "hyperglow_bridge",
-                        provider = lyricDocument?.provider.orEmpty()
-                            .utf8Prefix(DiagnosticLimits.MEDIA_METADATA_BYTES),
-                        language = lyricDocument?.language.orEmpty()
-                            .utf8Prefix(DiagnosticLimits.MEDIA_METADATA_BYTES),
-                        timingType = lyricDocument?.type.orEmpty()
-                            .utf8Prefix(DiagnosticLimits.MEDIA_METADATA_BYTES),
-                        lineIndex = it.lineIndex.coerceIn(-1, 5_000),
-                        originalLine = it.line.utf8Prefix(DiagnosticLimits.LYRIC_LINE_BYTES),
-                        romanizedLine = it.romanizedLine
-                            .utf8Prefix(DiagnosticLimits.LYRIC_LINE_BYTES),
-                        translatedLine = it.translatedLine
-                            .utf8Prefix(DiagnosticLimits.LYRIC_LINE_BYTES),
-                        stateAgeMs = producerAgeMs
-                    )
+                currentMediaEvidence = producer?.let { state ->
+                    val boundedTrackUri = state.trackUri.utf8Prefix(DiagnosticLimits.MEDIA_METADATA_BYTES)
+                    val boundedTitle = state.title.trim().utf8Prefix(DiagnosticLimits.MEDIA_METADATA_BYTES)
+                    if (!boundedTrackUri.startsWith("spotify:track:") || boundedTitle.isBlank()) {
+                        null
+                    } else {
+                        DiagnosticMediaEvidence(
+                            present = true,
+                            trackUri = boundedTrackUri,
+                            title = boundedTitle,
+                            artist = state.artist.utf8Prefix(DiagnosticLimits.MEDIA_METADATA_BYTES),
+                            album = state.album.utf8Prefix(DiagnosticLimits.MEDIA_METADATA_BYTES),
+                            source = "hyperglow_bridge",
+                            provider = lyricDocument?.provider.orEmpty()
+                                .utf8Prefix(DiagnosticLimits.MEDIA_METADATA_BYTES),
+                            language = lyricDocument?.language.orEmpty()
+                                .utf8Prefix(DiagnosticLimits.MEDIA_METADATA_BYTES),
+                            timingType = lyricDocument?.type.orEmpty()
+                                .utf8Prefix(DiagnosticLimits.MEDIA_METADATA_BYTES),
+                            lineIndex = state.lineIndex.coerceIn(-1, 5_000),
+                            originalLine = state.line.utf8Prefix(DiagnosticLimits.LYRIC_LINE_BYTES),
+                            romanizedLine = state.romanizedLine
+                                .utf8Prefix(DiagnosticLimits.LYRIC_LINE_BYTES),
+                            translatedLine = state.translatedLine
+                                .utf8Prefix(DiagnosticLimits.LYRIC_LINE_BYTES),
+                            stateAgeMs = producerAgeMs
+                        )
+                    }
                 } ?: emptyMediaEvidence(),
                 setupChecks = setupChecks
             ),
@@ -219,7 +223,58 @@ internal object DiagnosticReportFactory {
                     it.wireKey to runtimeSettingValue(it)
                 }
             )
-        ).also { DiagnosticReportCodec.encode(it) }
+        ).let(::fitWithinClientBodyLimit).also { DiagnosticReportCodec.encode(it) }
+    }
+
+    /**
+     * JSON escaping (newlines, quotes, control escapes like `\u001b`) can expand raw log buffers
+     * past [DiagnosticLimits.CLIENT_BODY_BYTES] even when each raw buffer stayed within its own
+     * cap. Shrink the raw text buffers and mark their truncation flags rather than failing report
+     * creation on a dense log capture.
+     */
+    private fun fitWithinClientBodyLimit(
+        report: DiagnosticReportEnvelope
+    ): DiagnosticReportEnvelope {
+        var current = report
+        repeat(6) {
+            val encodedSize = DiagnosticReportCodec.encodedByteSize(current)
+            if (encodedSize <= DiagnosticLimits.CLIENT_BODY_BYTES) return current
+            val raw = current.rawDiagnostics
+            val logsBytes = raw.diagnosticEventsAndLogs.utf8Size()
+            val crashBytes = raw.crashExcerpt.utf8Size()
+            val lsposedBytes = raw.lsposedModuleLines.utf8Size()
+            val rawTotal = logsBytes + crashBytes + lsposedBytes
+            if (rawTotal <= 0) return current
+            val overflow = encodedSize - DiagnosticLimits.CLIENT_BODY_BYTES
+            // Subtract slightly more than the raw overflow to account for JSON escaping expansion.
+            val targetTotal = (rawTotal - overflow - 1_024).coerceAtLeast(0)
+            val ratio = targetTotal.toDouble() / rawTotal.toDouble()
+            val logs = truncateDiagnosticLines(
+                raw.diagnosticEventsAndLogs,
+                (logsBytes * ratio).toInt().coerceAtLeast(0)
+            )
+            val crash = truncateDiagnosticLines(
+                raw.crashExcerpt,
+                (crashBytes * ratio).toInt().coerceAtLeast(0)
+            )
+            val lsposed = truncateDiagnosticLines(
+                raw.lsposedModuleLines,
+                (lsposedBytes * ratio).toInt().coerceAtLeast(0)
+            )
+            val flags = LinkedHashMap(current.capture.truncationFlags)
+            if (logs.truncated) flags["diagnosticEventsAndLogs"] = true
+            if (crash.truncated) flags["crashExcerpt"] = true
+            if (lsposed.truncated) flags["lsposedModuleLines"] = true
+            current = current.copy(
+                capture = current.capture.copy(truncationFlags = flags),
+                rawDiagnostics = raw.copy(
+                    diagnosticEventsAndLogs = logs.text,
+                    crashExcerpt = crash.text,
+                    lsposedModuleLines = lsposed.text
+                )
+            )
+        }
+        return current
     }
 
     private fun DiagnosticReportInputs.runtimeSettingValue(

@@ -126,7 +126,6 @@
     <string name="surface_aod">息屏</string>
     <string name="surface_lockscreen">锁屏</string>
 
-    <string name="duration_clear_immediately">立即清除</string>
     <string name="duration_n_seconds">%1$d 秒</string>
     <string name="duration_5_seconds">5 秒</string>
     <string name="duration_10_seconds">10 秒</string>

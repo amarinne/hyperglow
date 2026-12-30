@@ -505,7 +505,7 @@ internal fun AodStateWireMessage.toLyricProjectionMessage(): LyricProjectionMess
             keepAlive = keepAlive,
             wakeSignal = wakeSignal,
             playbackActive = playbackActive,
-            pauseRetentionEligible = false,
+            pauseRetentionEligible = pauseRetentionEligible && !playbackActive,
             userId = userId
         )
     )

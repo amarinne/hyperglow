@@ -118,8 +118,9 @@ fallback contracts.
   a silent failover would leave the screen held awake by something the user did not choose.
   Switching sources stops the outgoing producer before the incoming one starts.
 - Live lyrics require `playbackActive=true`. The one shared `After Spotify pauses` setting applies to
-  lockscreen and AOD: clear immediately, 5 seconds, 10 seconds, 30 seconds, or keep indefinitely.
-  The default is 5 seconds. Only the active validated source can start or extend the timer.
+  lockscreen and AOD: 5, 10, 15, or 35 seconds after the user pauses, or keep indefinitely. The
+  stored value is 5 seconds less, because it starts when the pause is confirmed. The default is 10
+  seconds (stored as 5). Only the active validated source can start or extend the timer.
 
 ## Lockscreen visibility and privacy
 
@@ -205,8 +206,8 @@ This guarantee is enforced by both compilation and SystemUI validation.
   Xiaomi's native AOD content container and own burn-in timing only while lyrics are active. In
   normal mode that container includes both stock clock styles and custom-image styles.
 - The `AOD clock or image` setting presents the existing policy as one choice. `Follow Xiaomi`
-  leaves native-content translation to Xiaomi while HyperGlow observes the exact target and keeps
-  the lyric canvas clear. Fixed and moving choices make HyperGlow the translation authority for the
+  leaves native-content translation to Xiaomi, including its burn-in movement while lyrics show,
+  while HyperGlow observes the exact target and keeps the lyric canvas clear. Fixed and moving choices make HyperGlow the translation authority for the
   same clock-or-image container with the selected pattern.
 - `Hide stock clock and image` suppresses Xiaomi's native clock-or-image container (`GONE`) only
   while a lyric scene renders, freeing the full screen as canvas. Suppression is enforced at the
@@ -217,7 +218,8 @@ This guarantee is enforced by both compilation and SystemUI validation.
 - While the stock content is hidden HyperGlow owns burn-in, because Xiaomi's own movement no longer
   reaches the visible content. The lyric canvas shifts by at most 8 px per axis on the configured
   burn-in interval (30 seconds to 5 minutes, 1 minute by default), stays inside the canvas padding,
-  and starts each new scene one step further along the pattern. A still scene takes at most a
+  and starts each new scene one step further along the pattern. The lyric frame loop stops while the
+  panel is off and resumes when it lights up. A still scene takes at most a
   one-second draw lock per shift, and a dark panel takes none. It stops and recentres on hide,
   detach, and disable.
 - `Canvas orientation` is gated behind the hide toggle. Portrait holds the normal full-screen
@@ -397,6 +399,9 @@ This guarantee is enforced by both compilation and SystemUI validation.
 - Detached-surface recovery is one-shot per wake identity. If Xiaomi tears AOD down again during the
   same song phase, heartbeats do not repeatedly wake, attach, and reposition it; a new song or timed-
   document wake identity may make one fresh recovery attempt.
+- A new song or timed-document wake identity requests a wake only while keepalive is wanted. With
+  `Keep AOD active` off, or past `Keep AOD active for`, songs change without lighting a dark AOD. The
+  identity is still consumed, and a same-song resume keeps its own wake.
 - A still-playing transport gap carries the session's existing keepalive intent, not a withdrawal.
   Publishing playback without keepalive reads as a withdrawal at the SystemUI coordinator and
   releases Xiaomi lifetime suppression for the length of the gap, which is what a song change must
@@ -537,6 +542,11 @@ This guarantee is enforced by both compilation and SystemUI validation.
 - Song-info wrapping is independent of lyric Clip mode, adaptive sectioning, and the lyric line
   limit. Song-change intros may use the configured maximum lockscreen height instead of the
   lyric line-count estimate. Credits may use the full collision-safe lockscreen height.
+  With `Above media player` or `Below media player` the media card moves by the lyric estimate only,
+  so an intro never moves the card or its controls. With `Below media player` the intro also keeps
+  the lyric height, floored to `MIN_HEIGHT_DP` (72 dp) of inner lyric canvas after card insets and
+  any progress bar so long titles stay readable with 1–2 lyric lines; notifications stay in place at
+  3+ lines (or without a card) and move by at most 32 dp at 1 line (26.7 dp at 2 lines) with a card.
   Song-change intros keep the configured lyric size with a
   fixed base, including in Clip mode. Static blocks bypass width fitting, cached section scales,
   and landscape unwrapping. They shrink only when the full-size wrapped stack exceeds the actual

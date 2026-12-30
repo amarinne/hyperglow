@@ -707,8 +707,12 @@ object SymbolResolver {
         } catch (_: ClassNotFoundException) {
             bundledMisses.increment()
             return null
+        } catch (error: LinkageError) {
+            logWarn("bundled class linkage failed name=$name", error)
+            bundledMisses.increment()
+            return null
         } catch (error: Exception) {
-            HookLogger.w(TAG, "bundled class lookup failed name=$name", error)
+            logWarn("bundled class lookup failed name=$name", error)
             bundledMisses.increment()
             return null
         } finally {
@@ -743,9 +747,13 @@ object SymbolResolver {
         } catch (_: ReflectiveOperationException) {
             bundledMisses.increment()
             return BundledResult(null)
+        } catch (error: LinkageError) {
+            bundledMisses.increment()
+            logWarn("bundled method linkage failed member=${request.memberName}", error)
+            return BundledResult(null)
         } catch (error: Exception) {
             bundledMisses.increment()
-            HookLogger.w(TAG, "bundled method lookup failed member=${request.memberName}", error)
+            logWarn("bundled method lookup failed member=${request.memberName}", error)
             return BundledResult(null)
         } finally {
             bundledNanos.add(System.nanoTime() - started)
@@ -791,9 +799,13 @@ object SymbolResolver {
         } catch (_: ReflectiveOperationException) {
             bundledMisses.increment()
             return BundledResult(null)
+        } catch (error: LinkageError) {
+            bundledMisses.increment()
+            logWarn("bundled field linkage failed member=${request.memberName}", error)
+            return BundledResult(null)
         } catch (error: Exception) {
             bundledMisses.increment()
-            HookLogger.w(TAG, "bundled field lookup failed member=${request.memberName}", error)
+            logWarn("bundled field lookup failed member=${request.memberName}", error)
             return BundledResult(null)
         } finally {
             bundledNanos.add(System.nanoTime() - started)
@@ -922,6 +934,9 @@ object SymbolResolver {
                 }
             }
             return outcome
+        } catch (error: LinkageError) {
+            logWarn("dexkit method linkage failed member=${request.memberName}", error)
+            return LookupOutcome.MissRetryable
         } catch (error: Exception) {
             logWarn("dexkit method lookup failed member=${request.memberName}", error)
             return LookupOutcome.MissRetryable
@@ -1046,6 +1061,9 @@ object SymbolResolver {
                 }
             }
             return outcome
+        } catch (error: LinkageError) {
+            logWarn("dexkit field linkage failed member=${request.memberName}", error)
+            return LookupOutcome.MissRetryable
         } catch (error: Exception) {
             logWarn("dexkit field lookup failed member=${request.memberName}", error)
             return LookupOutcome.MissRetryable
@@ -1132,6 +1150,9 @@ object SymbolResolver {
                 }
             }
             return outcome
+        } catch (error: LinkageError) {
+            logWarn("dexkit class linkage failed owner=$className", error)
+            return ClassOutcome(null, SymbolSource.DEXKIT, cacheable = false)
         } catch (error: Exception) {
             logWarn("dexkit class lookup failed owner=$className", error)
             return ClassOutcome(null, SymbolSource.DEXKIT, cacheable = false)
@@ -1142,20 +1163,23 @@ object SymbolResolver {
 
     /**
      * Read-only bounded class name scan for diagnostics (for example HyperOS 4 AOD host discovery
-     * when `com.miui.aod.AODView` is absent). Never loads matched classes.
+     * when `com.miui.aod.AODView` is absent). Never loads matched classes. [declaredMethods]
+     * narrows the scan to classes declaring every named method, so [limit] cannot cut off the class
+     * a caller is looking for behind unrelated names.
      */
     fun classNamesContaining(
         loader: ClassLoader,
         needle: String,
-        limit: Int = 40
+        limit: Int = 40,
+        declaredMethods: List<String> = emptyList()
     ): List<String> {
         if (needle.isBlank() || limit <= 0) return emptyList()
-        val query = FindClass.create().matcher(
-            ClassMatcher.create().className(needle, StringMatchType.Contains, true)
-        )
+        val matcher = ClassMatcher.create().className(needle, StringMatchType.Contains, true)
+        declaredMethods.forEach { matcher.addMethod(MethodMatcher.create().name(it)) }
+        val query = FindClass.create().matcher(matcher)
         return runCatching {
             DexKitRuntime.withBridges(moduleApkPathProvider(), loader, hostContext) { acquired ->
-                val names = LinkedHashSet<String>(limit)
+                val names = LinkedHashSet<String>()
                 for (bridge in acquired.bridges) {
                     val found = runCatching { bridge.findClassNames(query) }.getOrDefault(emptyList())
                     for (name in found) {
